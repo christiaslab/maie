@@ -1,6 +1,7 @@
-import Foundation
 import Combine
+import CryptoKit
 import Darwin
+import Foundation
 
 public enum RequestStatus: String, Codable { case waiting, sending, submitted, cancelled, inactive }
 
@@ -20,10 +21,17 @@ public struct MaieMessage: Identifiable, Codable {
     public let text: String
     public let created: Date
     public var kind: String? = nil
+    public var modelLabel: String? = nil
+    public var isSecondOpinion: Bool? = nil
+    public var suggestSecondOpinion: Bool? = nil
 
-    public init(id: UUID = UUID(), requestID: UUID, role: String, text: String, created: Date, kind: String? = nil) {
+    public init(id: UUID = UUID(), requestID: UUID, role: String, text: String, created: Date,
+                kind: String? = nil, modelLabel: String? = nil,
+                isSecondOpinion: Bool? = nil, suggestSecondOpinion: Bool? = nil) {
         self.id = id; self.requestID = requestID; self.role = role
         self.text = text; self.created = created; self.kind = kind
+        self.modelLabel = modelLabel; self.isSecondOpinion = isSecondOpinion
+        self.suggestSecondOpinion = suggestSecondOpinion
     }
 }
 
@@ -164,13 +172,16 @@ public struct QuestionNotice: Identifiable, Equatable {
     @Published public private(set) var questionNotice: QuestionNotice?
     @Published public private(set) var questionRevealID = UUID()
     @Published public private(set) var reviewingGroupID: UUID?
+    @Published public var roleOverride: TaskRole?
 
     public var editorFocused = false
     public let connection: OpenAIConnection
+    public let routingPreferences: RoutingPreferenceStore
     public var onPendingQuestionsChange: (() -> Void)?
-    /// Optional read-only provider of matching project decisions for a Claude session's working folder.
-    /// Decisions are included in model requests ONLY when the user explicitly turns on `includesProjectDecisions`.
+    /// Optional read-only providers of matching project decisions & architecture brief
+    /// for a Claude session's working folder. Included ONLY when `includesProjectDecisions` is turned on.
     public var projectDecisionsProvider: ((String) -> [ProjectDecision])?
+    public var projectBriefProvider: ((String) -> String)?
     public let runID = UUID()
     public private(set) var persistWriteCount = 0
 
@@ -268,11 +279,13 @@ public struct QuestionNotice: Identifiable, Equatable {
         connection: OpenAIConnection,
         historyURL: URL = LocalStorage.root.appendingPathComponent("sessions.json"),
         persistDebounceMilliseconds: UInt64 = 400,
+        routingPreferences: RoutingPreferenceStore? = nil,
         modelResponder: (@MainActor (ModelPreview, @escaping @MainActor (String) -> Void) async throws -> String)? = nil
     ) {
         self.connection = connection
         self.historyURL = historyURL
         self.persistDebounceNanoseconds = persistDebounceMilliseconds * 1_000_000
+        self.routingPreferences = routingPreferences ?? RoutingPreferenceStore()
         self.modelResponder = modelResponder
         do {
             if FileManager.default.fileExists(atPath: historyURL.path) {
@@ -448,12 +461,12 @@ public struct QuestionNotice: Identifiable, Equatable {
         activeSessionID = id
         let last = session.requests.last
         activeRequestID = session.requests.first { $0.bridgeID == last?.bridgeID }?.id
-        preview = nil; reviewingGroupID = nil
+        preview = nil; reviewingGroupID = nil; roleOverride = nil
     }
 
     public func selectRequest(_ id: UUID) {
         guard activeSession?.requests.contains(where: { $0.id == id }) == true else { return }
-        activeRequestID = id; preview = nil; reviewingGroupID = nil
+        activeRequestID = id; preview = nil; reviewingGroupID = nil; roleOverride = nil
     }
 
     public func setDraft(_ value: String) {
@@ -508,6 +521,37 @@ public struct QuestionNotice: Identifiable, Equatable {
     public func matchingProjectDecisions(for session: SavedSession) -> [ProjectDecision] {
         guard let cwd = session.cwd, let provider = projectDecisionsProvider else { return [] }
         return provider(cwd)
+    }
+
+    public func matchingProjectBrief(for session: SavedSession) -> String {
+        guard let cwd = session.cwd, let provider = projectBriefProvider else { return "" }
+        return provider(cwd)
+    }
+
+    public func hasMatchingProjectContext(for session: SavedSession) -> Bool {
+        !matchingProjectDecisions(for: session).isEmpty || !matchingProjectBrief(for: session).isEmpty
+    }
+
+    public var currentRouting: RoutingSuggestion {
+        let req = activeRequest
+        let hasContext = activeSession.map { hasMatchingProjectContext(for: $0) } ?? false
+        return TaskRouter.classify(
+            prompt: req?.composer ?? "",
+            question: req?.question ?? "",
+            questionCount: max(1, activeGroup.count),
+            optionCount: req?.options.count ?? 0,
+            isSuggestDraft: false,
+            hasArchitectureContext: hasContext,
+            overrides: routingPreferences.overrides
+        )
+    }
+
+    public func overrideRole(_ role: TaskRole?) {
+        roleOverride = role
+        preview = nil
+        if let role {
+            routingPreferences.recordOverride(signal: currentRouting.signal, role: role)
+        }
     }
 
     public func sessionsMatching(folder path: String) -> [SavedSession] {
@@ -683,12 +727,14 @@ public struct ModelSendScope: Equatable {
     public let billing: String
     public let contextSource: String?
     public let projectDecisionIDs: Set<UUID>
+    public let projectBriefHash: String
 
     public init(sessionID: String, provider: String, connectionRevision: UUID, billing: String,
-                contextSource: String?, projectDecisionIDs: Set<UUID> = []) {
+                contextSource: String?, projectDecisionIDs: Set<UUID> = [], projectBriefHash: String = "") {
         self.sessionID = sessionID; self.provider = provider
         self.connectionRevision = connectionRevision; self.billing = billing
         self.contextSource = contextSource; self.projectDecisionIDs = projectDecisionIDs
+        self.projectBriefHash = projectBriefHash
     }
 
     public func isCovered(by approved: ModelSendScope?) -> Bool {
@@ -696,7 +742,8 @@ public struct ModelSendScope: Equatable {
         return sessionID == approved.sessionID && provider == approved.provider &&
             connectionRevision == approved.connectionRevision && billing == approved.billing &&
             (contextSource == nil || contextSource == approved.contextSource) &&
-            projectDecisionIDs.isSubset(of: approved.projectDecisionIDs)
+            projectDecisionIDs.isSubset(of: approved.projectDecisionIDs) &&
+            (projectBriefHash.isEmpty || projectBriefHash == approved.projectBriefHash)
     }
 }
 
@@ -710,6 +757,9 @@ public struct ModelPreview {
     public let composer: String
     public let draft: String
     public let model: String
+    public let modelLabel: String
+    public let role: TaskRole
+    public let suggestSecondOpinion: Bool
     public let effort: ReasoningEffort
     public let billing: String
     public let providerName: String
@@ -750,11 +800,16 @@ public extension SessionStore {
         let decisionIDs: Set<UUID> = session.includesProjectDecisions
             ? Set(matchingProjectDecisions(for: session).map(\.id))
             : []
+        let brief = session.includesProjectDecisions ? matchingProjectBrief(for: session) : ""
+        let briefHash = brief.isEmpty ? "" : SHA256.hash(data: Data(brief.utf8)).map { String(format: "%02x", $0) }.joined()
         return ModelSendScope(sessionID: session.id, provider: connection.providerResource,
             connectionRevision: connection.authorizationRevision, billing: connection.billing,
             contextSource: session.contextEnabled && !(request.context?.text.isEmpty ?? true) ? request.context?.source : nil,
-            projectDecisionIDs: decisionIDs)
+            projectDecisionIDs: decisionIDs,
+            projectBriefHash: briefHash)
     }
+
+    static let evaluateStarter = "Evaluate these options against my architecture brief and saved decisions. Recommend the best choice, explain why so I understand deeply, compare key trade-offs against the runner-up, and note any uncertainty."
 
     var previewNeedsConfirmation: Bool {
         guard let preview else { return false }
@@ -791,6 +846,7 @@ public extension SessionStore {
         let options = request.options.map { "\($0.title): \($0.detail)" }.joined(separator: "\n")
         let context = session.contextEnabled ? request.context?.text ?? "" : ""
         let activeDecisions = session.includesProjectDecisions ? matchingProjectDecisions(for: session) : []
+        let activeBrief = session.includesProjectDecisions ? matchingProjectBrief(for: session) : ""
         let decisionsText = activeDecisions.map { d in
             let heading = d.title.trimmingCharacters(in: .whitespacesAndNewlines)
             return (heading.isEmpty ? "DECISION" : "DECISION: \(heading)") + "\n" + d.text
@@ -808,6 +864,8 @@ public extension SessionStore {
         \(request.draft)
         PRIOR EXPLICITLY SUBMITTED ANSWERS (up to three, this Claude session only):
         \(priorAnswers.isEmpty ? "None" : priorAnswers)
+        PROJECT BRIEF & PINNED DOCS (human-approved for this folder):
+        \(activeBrief.isEmpty ? "Not included" : activeBrief)
         SAVED PROJECT DECISIONS (human-approved for this folder):
         \(decisionsText.isEmpty ? "Not included" : decisionsText)
         OPTIONAL CLAUDE SESSION EXCERPT:
@@ -830,18 +888,35 @@ public extension SessionStore {
         }
         input.append(["role": "user", "content": prompt])
         let instructions = Self.teacher + "\n\n" + (action == .discuss ? DiscussionGuidance.instructions : DraftResponse.instruction)
-        let visible = (["PROVIDER: " + connection.providerName + "\nMODEL: " + connection.selectedModel + "\nEFFORT: " + connection.selectedEffort.label,
+
+        let routing = TaskRouter.classify(
+            prompt: prompt,
+            question: request.question,
+            questionCount: max(1, activeGroup.count),
+            optionCount: request.options.count,
+            isSuggestDraft: action == .suggest,
+            hasArchitectureContext: !activeBrief.isEmpty || !activeDecisions.isEmpty,
+            overrides: routingPreferences.overrides
+        )
+        let effectiveRole: TaskRole = action == .suggest ? routing.role : (roleOverride ?? routing.role)
+        let targetModelID = connection.modelID(for: effectiveRole)
+        let targetModelLabel = connection.modelName(for: targetModelID)
+
+        let visible = (["PROVIDER: " + connection.providerName + "\nMODEL: " + targetModelID + " (\(effectiveRole.label))\nEFFORT: " + connection.selectedEffort.label,
             "INSTRUCTIONS:\n" + instructions, data,
             "MAIE HISTORY (last \(history.count) messages):\n" + historyText.map { "\($0.role): \($0.text)" }.joined(separator: "\n\n"),
             "YOUR REQUEST:\n" + prompt]).joined(separator: "\n\n")
         guard visible.utf8.count <= 262_144 else { error = "The selected payload is too large. Shorten the draft or message."; return }
         let contextSummary = [
             context.isEmpty ? "Claude history is off." : "Claude history included.",
+            activeBrief.isEmpty ? nil : "Project brief included.",
             activeDecisions.isEmpty ? nil : "\(activeDecisions.count) project decision\(activeDecisions.count == 1 ? "" : "s") included."
         ].compactMap { $0 }.joined(separator: " ")
         preview = ModelPreview(sessionID: session.id, requestID: request.id, action: action, input: input,
             instructions: instructions, text: visible, composer: composer, draft: request.draft,
-            model: connection.selectedModel, effort: connection.selectedEffort, billing: connection.billing,
+            model: targetModelID, modelLabel: targetModelLabel, role: effectiveRole,
+            suggestSecondOpinion: routing.suggestSecondOpinion || roleOverride == .challenger,
+            effort: connection.selectedEffort, billing: connection.billing,
             providerName: connection.providerName,
             contextDescription: contextSummary,
             sendScope: sendScope(session: session, request: request))
@@ -853,7 +928,7 @@ public extension SessionStore {
         guard let pending = preview, pending.sessionID == activeSessionID, pending.requestID == activeRequestID,
               let session = activeSession, let request = activeRequest,
               pending.composer == activeRequest?.composer || pending.action != .discuss,
-              pending.draft == activeRequest?.draft, pending.model == connection.selectedModel,
+              pending.draft == activeRequest?.draft, pending.model == connection.modelID(for: pending.role),
               pending.effort == connection.selectedEffort,
               pending.billing == connection.billing,
               pending.sendScope == sendScope(session: session, request: request),
@@ -904,7 +979,16 @@ public extension SessionStore {
                 guard let s = sessions.firstIndex(where: { $0.id == pending.sessionID }) else { return }
                 streamingReplies.removeValue(forKey: pending.requestID)
                 if pending.action == .discuss {
-                    sessions[s].messages.append(MaieMessage(requestID: pending.requestID, role: "assistant", text: reply, created: Date()))
+                    sessions[s].messages.append(MaieMessage(
+                        requestID: pending.requestID,
+                        role: "assistant",
+                        text: reply,
+                        created: Date(),
+                        modelLabel: pending.modelLabel,
+                        isSecondOpinion: false,
+                        suggestSecondOpinion: pending.suggestSecondOpinion
+                    ))
+                    roleOverride = nil
                 } else {
                     let response = try DraftResponse.parse(reply)
                     applyDraftResponse(response, sessionID: pending.sessionID, requestID: pending.requestID)
@@ -927,6 +1011,96 @@ public extension SessionStore {
     }
 
     func stopResponse() { modelTasks[activeSessionID]?.task.cancel() }
+
+    /// Explicit 1-click second opinion on the active request's latest assistant discussion reply.
+    func requestSecondOpinion() {
+        guard let session = activeSession, let request = activeRequest,
+              !busySessionIDs.contains(session.id), !connection.busy,
+              connection.isConnected, connection.currentModel != nil else { return }
+        let msgs = discussionMessages(for: request)
+        guard let primaryReply = msgs.last, primaryReply.role == "assistant",
+              primaryReply.isSecondOpinion != true, primaryReply.kind != "second-opinion" else { return }
+        let priorPrompt = msgs.dropLast().last(where: { $0.role == "user" })?.text ?? ""
+        let challengerID = connection.modelID(for: .challenger)
+        let challengerLabel = connection.modelName(for: challengerID)
+        let options = request.options.map { "\($0.title): \($0.detail)" }.joined(separator: "\n")
+        let activeBrief = session.includesProjectDecisions ? matchingProjectBrief(for: session) : ""
+        let activeDecisions = session.includesProjectDecisions ? matchingProjectDecisions(for: session) : []
+        let decisionsText = activeDecisions.map { "DECISION: \($0.title)\n\($0.text)" }.joined(separator: "\n\n")
+        let prompt = """
+        CLAUDE QUESTION:
+        \(request.question)
+        OPTIONS:
+        \(options)
+        \(activeBrief.isEmpty ? "" : "ARCHITECTURE BRIEF:\n\(activeBrief)\n")
+        \(decisionsText.isEmpty ? "" : "SAVED DECISIONS:\n\(decisionsText)\n")
+        HUMAN QUESTION:
+        \(priorPrompt)
+
+        PRIMARY RECOMMENDATION (\(primaryReply.modelLabel ?? "Primary model")):
+        \(primaryReply.text)
+
+        Provide an independent second opinion: challenge assumptions, blind spots, and compare with the runner-up.
+        """
+        let input: [[String: Any]] = [["role": "user", "content": prompt]]
+        let scope = sendScope(session: session, request: request)
+        let previewLike = ModelPreview(
+            sessionID: session.id, requestID: request.id, action: .discuss, input: input,
+            instructions: DiscussionGuidance.challengerInstructions, text: prompt, composer: "", draft: request.draft,
+            model: challengerID, modelLabel: challengerLabel, role: .challenger, suggestSecondOpinion: false,
+            effort: connection.selectedEffort, billing: connection.billing, providerName: connection.providerName,
+            contextDescription: "Second opinion", sendScope: scope
+        )
+        error = ""
+        busySessionIDs.insert(session.id)
+        let taskID = UUID()
+        modelTasks[session.id] = (taskID, request.id, Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if modelTasks[session.id]?.id == taskID {
+                    busySessionIDs.remove(session.id)
+                    streamingReplies.removeValue(forKey: request.id)
+                    modelTasks.removeValue(forKey: session.id)
+                }
+            }
+            do {
+                let onDelta: @MainActor (String) -> Void = { [weak self] delta in
+                    guard let self, self.modelTasks[session.id]?.id == taskID else { return }
+                    self.streamingReplies[request.id, default: ""] += delta
+                }
+                let reply: String
+                if let modelResponder {
+                    reply = try await modelResponder(previewLike, onDelta)
+                } else {
+                    reply = try await connection.respond(
+                        input: input,
+                        instructions: DiscussionGuidance.challengerInstructions,
+                        structuredDraft: false,
+                        model: challengerID,
+                        effort: connection.selectedEffort,
+                        authorizationRevision: scope.connectionRevision,
+                        onDelta: onDelta
+                    )
+                }
+                try Task.checkCancellation()
+                guard let s = sessions.firstIndex(where: { $0.id == session.id }) else { return }
+                streamingReplies.removeValue(forKey: request.id)
+                sessions[s].messages.append(MaieMessage(
+                    requestID: request.id,
+                    role: "assistant",
+                    text: reply,
+                    created: Date(),
+                    kind: "second-opinion",
+                    modelLabel: challengerLabel,
+                    isSecondOpinion: true
+                ))
+                persistNow()
+            } catch is CancellationError { }
+            catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        })
+    }
 }
 
 public enum WindowZoom {

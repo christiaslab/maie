@@ -83,26 +83,39 @@ struct ProjectDiscussionView: View {
     }
 
     private func conversation(_ project: SavedProject) -> some View {
-        ScrollViewReader { reader in
+        let messages = store.discussion.messages
+        return ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if store.discussion.messages.isEmpty {
+                    if messages.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("What are you working through?")
                                 .font(.system(size: 22, design: .serif))
-                            Text(project.decisions.isEmpty
-                                 ? "Paste a screenshot, drop a note, or ask a question."
-                                 : "\(store.includedDecisions(for: project).count) saved decision\(store.includedDecisions(for: project).count == 1 ? "" : "s") active for this chat.")
-                                .font(.system(size: 12)).foregroundStyle(theme.muted)
+                            let briefCount = (project.brief.isEmpty ? 0 : 1) + project.pinnedFiles.count
+                            let decisionCount = store.includedDecisions(for: project).count
+                            if briefCount == 0 && decisionCount == 0 {
+                                Text("Paste a screenshot, drop a note, or ask a question.")
+                                    .font(.system(size: 12)).foregroundStyle(theme.muted)
+                            } else {
+                                let parts = [
+                                    briefCount > 0 ? "Brief active" : nil,
+                                    decisionCount > 0 ? "\(decisionCount) decision\(decisionCount == 1 ? "" : "s") active" : nil
+                                ].compactMap { $0 }.joined(separator: " · ")
+                                Text(parts).font(.system(size: 12)).foregroundStyle(theme.muted)
+                            }
                         }
                         .padding(.top, 14)
                     }
-                    ForEach(store.discussion.messages) { message in
+                    ForEach(messages) { message in
                         VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(message.role == "user" ? "You" : "maie")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(message.role == "user" ? theme.muted : theme.accent)
+                            HStack(spacing: 6) {
+                                if message.role == "user" {
+                                    Text("You")
+                                } else if message.isSecondOpinion == true {
+                                    Text(message.modelLabel.map { "second opinion · \($0)" } ?? "second opinion")
+                                } else {
+                                    Text(message.modelLabel.map { "maie · \($0)" } ?? "maie")
+                                }
                                 Spacer()
                                 if message.role != "user" {
                                     Button {
@@ -113,6 +126,9 @@ struct ProjectDiscussionView: View {
                                     }.buttonStyle(.plain).foregroundStyle(theme.muted).help("Copy reply")
                                 }
                             }
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(message.role == "user" ? theme.muted : theme.accent)
+
                             if message.role == "user" {
                                 Text(message.text).font(.system(size: 13)).lineSpacing(4).textSelection(.enabled)
                             } else {
@@ -126,6 +142,10 @@ struct ProjectDiscussionView: View {
                             if message.sentScreenshot {
                                 Label("Image sent", systemImage: "photo")
                                     .font(.system(size: 11)).foregroundStyle(theme.muted)
+                            }
+                            if message.id == messages.last?.id && store.canRequestSecondOpinion && !claudeBusy {
+                                secondOpinionButton(recommended: message.suggestSecondOpinion == true)
+                                    .padding(.top, 4)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -183,6 +203,23 @@ struct ProjectDiscussionView: View {
         }
     }
 
+    private func secondOpinionButton(recommended: Bool) -> some View {
+        let challengerName = connection.modelName(for: connection.modelID(for: .challenger))
+        return Button { store.requestSecondOpinion() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.triangle.branch").font(.system(size: 10))
+                Text(recommended ? "Second opinion recommended" : "Second opinion")
+                    .font(.system(size: 11, weight: recommended ? .medium : .regular))
+            }
+            .padding(.horizontal, 9).padding(.vertical, 4)
+            .background(recommended ? theme.accent.opacity(0.14) : theme.surface, in: Capsule())
+            .overlay(Capsule().stroke(recommended ? theme.accent.opacity(0.35) : theme.line, lineWidth: 1))
+            .foregroundStyle(recommended ? theme.accent : theme.muted)
+        }
+        .buttonStyle(.plain)
+        .help("Ask \(challengerName) for an independent critique")
+    }
+
     private var canSend: Bool {
         !store.isThinking && !connection.busy && !claudeBusy &&
         !store.discussion.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -191,7 +228,12 @@ struct ProjectDiscussionView: View {
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                ModelPicker(connection: connection).disabled(store.isThinking || claudeBusy)
+                ModelPicker(
+                    connection: connection,
+                    routing: store.currentRouting,
+                    roleOverride: store.roleOverride,
+                    onSelectRole: { store.overrideRole($0) }
+                ).disabled(store.isThinking || claudeBusy)
                 Spacer()
                 Button(action: pasteAttachment) { Label("Paste", systemImage: "paperclip") }
                     .buttonStyle(.borderless).foregroundStyle(theme.muted).disabled(store.isThinking)
@@ -247,7 +289,7 @@ struct ProjectDiscussionView: View {
                     .popover(isPresented: Binding(get: { store.preview != nil }, set: { if !$0 { store.preview = nil } }),
                              arrowEdge: .top) {
                         if let preview = store.preview {
-                            ProjectPayloadView(preview: preview, modelName: connection.currentModel?.name ?? preview.model,
+                            ProjectPayloadView(preview: preview, modelName: preview.modelLabel,
                                 send: store.sendPreview, cancel: { store.preview = nil })
                                 .disabled(claudeBusy)
                         }
@@ -366,9 +408,9 @@ private struct ProjectPayloadView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Review before sending").font(.system(size: 20, design: .serif))
-            Text("\(modelName) · \(preview.billing)")
+            Text("\(modelName) (\(preview.role.label)) · \(preview.billing)")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
-            Text("Sends \(preview.history.count) recent messages and \(preview.decisions.count) saved decision\(preview.decisions.count == 1 ? "" : "s").")
+            Text("Sends \(preview.history.count) recent messages and \(preview.decisions.count) saved decision\(preview.decisions.count == 1 ? "" : "s")\(preview.briefContext.isEmpty ? "" : " + project brief").")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {

@@ -6,6 +6,7 @@ import Network
 import Security
 
 public enum BillingRoute: String, Codable, CaseIterable, Equatable {
+    case openRouter = "OpenRouter"
     case chatGPTPlan = "ChatGPT plan"
     case openAIAPI = "OpenAI API"
     case anthropicAPI = "Anthropic API"
@@ -15,6 +16,7 @@ public enum BillingRoute: String, Codable, CaseIterable, Equatable {
 
     public var shortName: String {
         switch self {
+        case .openRouter: return "OpenRouter"
         case .chatGPTPlan: return "ChatGPT"
         case .anthropicAPI: return "Claude"
         case .openAIAPI: return "OpenAI"
@@ -24,6 +26,7 @@ public enum BillingRoute: String, Codable, CaseIterable, Equatable {
 
     public var providerName: String {
         switch self {
+        case .openRouter: return "OpenRouter"
         case .chatGPTPlan, .openAIAPI: return "OpenAI"
         case .anthropicAPI: return "Anthropic"
         case .openAICompatible: return "Local server"
@@ -32,6 +35,7 @@ public enum BillingRoute: String, Codable, CaseIterable, Equatable {
 
     public var usageURL: URL? {
         switch self {
+        case .openRouter: return URL(string: "https://openrouter.ai/activity")
         case .chatGPTPlan: return URL(string: "https://chatgpt.com/settings/usage")
         case .openAIAPI: return URL(string: "https://platform.openai.com/usage")
         case .anthropicAPI: return URL(string: "https://console.anthropic.com/settings/billing")
@@ -40,7 +44,7 @@ public enum BillingRoute: String, Codable, CaseIterable, Equatable {
     }
 
     public var isPaidAPIKey: Bool {
-        self == .openAIAPI || self == .anthropicAPI
+        self == .openRouter || self == .openAIAPI || self == .anthropicAPI
     }
 }
 
@@ -63,11 +67,33 @@ public struct ModelChoice: Identifiable, Codable, Hashable {
     public let id: String
     public let name: String
     public let supportedEfforts: [ReasoningEffort]?
+    public let promptPricePerMillion: Double?
+    public let completionPricePerMillion: Double?
 
-    public init(id: String, name: String, supportedEfforts: [ReasoningEffort]? = nil) {
+    public init(id: String, name: String, supportedEfforts: [ReasoningEffort]? = nil,
+                promptPricePerMillion: Double? = nil, completionPricePerMillion: Double? = nil) {
         self.id = id
         self.name = name
         self.supportedEfforts = supportedEfforts
+        self.promptPricePerMillion = promptPricePerMillion
+        self.completionPricePerMillion = completionPricePerMillion
+    }
+
+    public var isFree: Bool {
+        if id.hasSuffix(":free") { return true }
+        guard let p = promptPricePerMillion, let c = completionPricePerMillion else { return false }
+        return p == 0 && c == 0
+    }
+
+    public var priceLabel: String? {
+        if isFree { return "Free" }
+        guard let p = promptPricePerMillion, let c = completionPricePerMillion, p >= 0, c >= 0 else { return nil }
+        func fmt(_ value: Double) -> String {
+            if value < 0.01 { return String(format: "$%.3f", value) }
+            if value < 100 { return String(format: "$%.2f", value) }
+            return String(format: "$%.0f", value)
+        }
+        return "\(fmt(p)) / \(fmt(c))"
     }
 
     // Explicit model capabilities from official docs, or dynamically advertised by the server.
@@ -163,16 +189,21 @@ public enum OpenAIWire {
         return request
     }
 
-    public static func httpErrorMessage(statusCode: Int, route: BillingRoute) -> String {
+    public static func httpErrorMessage(statusCode: Int, route: BillingRoute, modelID: String? = nil) -> String {
         // Never expose a raw response, URL, token, or personal prompt in an error.
         let provider = route.providerName
         switch statusCode {
         case 401:
             if route == .chatGPTPlan { return "OpenAI sign-in expired. Continue with ChatGPT again." }
             return "\(provider) rejected the credentials (HTTP 401). Check your key or endpoint settings. No billing fallback was used."
+        case 402:
+            return "\(provider) credits are required for this model (HTTP 402). Pick a free model or add credits. No billing fallback was used."
         case 403:
             return "This account or model is not eligible on \(provider). Check permissions and usage. No billing fallback was used."
         case 429:
+            if route == .openRouter && (modelID?.hasSuffix(":free") == true || modelID == "openrouter/free") {
+                return "This free OpenRouter model is temporarily rate-limited (HTTP 429). Try another free model, Free Models Router, or retry shortly. Your draft is saved."
+            }
             return "\(provider) usage limit reached. Manage usage or retry later. Your draft is saved."
         default:
             return "\(provider) request failed (HTTP \(statusCode)). No billing fallback was used."
@@ -366,6 +397,162 @@ public enum OpenAICompatibleWire {
             }
         }
         return ["model": model.id, "messages": messages, "stream": true]
+    }
+}
+
+public enum OpenRouterRolePreset: String, CaseIterable {
+    case free
+    case balanced
+    case best
+
+    public var label: String {
+        switch self {
+        case .free: return "Free"
+        case .balanced: return "Balanced"
+        case .best: return "Best"
+        }
+    }
+}
+
+public enum OpenRouterWire {
+    public static let resource = "https://openrouter.ai/api/v1"
+    public static let referer = "https://github.com/christiaslab/maie"
+    public static let appTitle = "Maie"
+
+    private static func parsePerMillion(_ raw: Any?) -> Double? {
+        let perToken: Double?
+        if let text = raw as? String { perToken = Double(text) }
+        else if let num = raw as? Double { perToken = num }
+        else if let num = raw as? NSNumber { perToken = num.doubleValue }
+        else { perToken = nil }
+        guard let perToken, perToken.isFinite, perToken >= 0 else { return nil }
+        return perToken * 1_000_000.0
+    }
+
+    private static func supportsTextOutput(_ item: [String: Any]) -> Bool {
+        guard let arch = item["architecture"] as? [String: Any] else { return true }
+        if let outputs = arch["output_modalities"] as? [String], !outputs.isEmpty {
+            return outputs.contains { $0.lowercased() == "text" }
+        }
+        if let modality = (arch["modality"] as? String)?.lowercased(), modality.contains("->") {
+            let outputSide = modality.components(separatedBy: "->").last ?? ""
+            return outputSide.contains("text")
+        }
+        return true
+    }
+
+    public static func parseModels(_ value: [String: Any]) -> [ModelChoice] {
+        (value["data"] as? [[String: Any]] ?? []).compactMap { item -> ModelChoice? in
+            guard let id = item["id"] as? String, !id.isEmpty, id != "openrouter/auto" else { return nil }
+            guard supportsTextOutput(item) else { return nil }
+            let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pricing = item["pricing"] as? [String: Any]
+            let prompt = parsePerMillion(pricing?["prompt"])
+            let completion = parsePerMillion(pricing?["completion"])
+            return ModelChoice(
+                id: id,
+                name: (name?.isEmpty == false ? name! : id),
+                promptPricePerMillion: prompt,
+                completionPricePerMillion: completion
+            )
+        }.sorted { lhs, rhs in
+            if lhs.isFree != rhs.isFree { return lhs.isFree }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    public static func defaultRoles(from models: [ModelChoice]) -> (fast: String, architect: String, challenger: String) {
+        roles(for: .balanced, from: models)
+    }
+
+    public static func roles(for preset: OpenRouterRolePreset, from models: [ModelChoice]) -> (fast: String, architect: String, challenger: String) {
+        switch preset {
+        case .free:
+            let freeModels = models.filter(\.isFree)
+            let fast = freeModels.first { $0.id == "openrouter/free" }?.id
+                ?? freeModels.first?.id
+                ?? models.first?.id
+                ?? ""
+            let freeArchitectPrefs = ["nvidia/nemotron", "qwen/", "deepseek/", "meta-llama/", "google/gemma"]
+            let architect = freeArchitectPrefs.compactMap { prefix in
+                freeModels.first { $0.id != "openrouter/free" && $0.id.lowercased().hasPrefix(prefix) }?.id
+            }.first ?? freeModels.first { $0.id != "openrouter/free" }?.id ?? fast
+
+            let archFamily = architect.split(separator: "/").first.map(String.init) ?? ""
+            let freeChallengerPrefs = ["qwen/", "deepseek/", "nvidia/nemotron", "meta-llama/", "google/gemma"]
+            let challenger = freeModels.first { $0.id == "openrouter/free" && $0.id != architect }?.id
+                ?? freeChallengerPrefs.compactMap { prefix -> String? in
+                    let fam = prefix.split(separator: "/").first.map(String.init) ?? ""
+                    guard fam != archFamily else { return nil }
+                    return freeModels.first { $0.id.lowercased().hasPrefix(prefix) && $0.id != architect }?.id
+                }.first
+                ?? freeModels.first {
+                    let fam = $0.id.split(separator: "/").first.map(String.init) ?? ""
+                    return fam != archFamily && $0.id != architect
+                }?.id
+                ?? fast
+            return (fast: fast, architect: architect, challenger: challenger)
+
+        case .balanced:
+            let fast = models.first {
+                let lower = $0.id.lowercased()
+                return lower.contains("flash") || lower.contains("haiku") || lower.contains("mini")
+            }?.id ?? models.first { $0.isFree }?.id ?? models.first?.id ?? ""
+
+            let architectPreferences = [
+                "anthropic/claude-sonnet", "anthropic/claude-opus", "anthropic/claude",
+                "openai/gpt-5", "openai/gpt-4.1", "openai/gpt",
+                "google/gemini-2.5-pro", "google/gemini"
+            ]
+            let architect = architectPreferences.compactMap { prefix in
+                models.first { $0.id.lowercased().hasPrefix(prefix) && !$0.id.lowercased().contains("mini") && !$0.id.lowercased().contains("haiku") }?.id
+            }.first ?? models.first { !$0.isFree }?.id ?? fast
+
+            let archFamily = architect.split(separator: "/").first.map(String.init) ?? ""
+            let challengerPreferences = [
+                "google/gemini-2.5-pro", "openai/gpt-5", "openai/gpt-4.1",
+                "anthropic/claude-sonnet", "deepseek/deepseek-r1", "deepseek/deepseek"
+            ]
+            let challenger = challengerPreferences.compactMap { prefix -> String? in
+                let fam = prefix.split(separator: "/").first.map(String.init) ?? ""
+                guard fam != archFamily else { return nil }
+                return models.first { $0.id.lowercased().hasPrefix(prefix) && $0.id != architect }?.id
+            }.first ?? models.first {
+                let fam = $0.id.split(separator: "/").first.map(String.init) ?? ""
+                return fam != archFamily && $0.id != fast
+            }?.id ?? architect
+            return (fast: fast, architect: architect, challenger: challenger)
+
+        case .best:
+            let balanced = roles(for: .balanced, from: models)
+            let bestFastPrefs = [
+                "anthropic/claude-haiku", "anthropic/claude-3.5-haiku",
+                "google/gemini-2.5-flash", "openai/gpt-4.1-mini", "openai/gpt-4o-mini"
+            ]
+            let fast = bestFastPrefs.compactMap { prefix in
+                models.first { $0.id.lowercased().hasPrefix(prefix) }?.id
+            }.first ?? balanced.fast
+
+            let bestArchitectPrefs = [
+                "anthropic/claude-opus", "anthropic/claude-sonnet",
+                "openai/gpt-5", "google/gemini-2.5-pro"
+            ]
+            let architect = bestArchitectPrefs.compactMap { prefix in
+                models.first { $0.id.lowercased().hasPrefix(prefix) && !$0.id.lowercased().contains("mini") && !$0.id.lowercased().contains("haiku") }?.id
+            }.first ?? balanced.architect
+
+            let archFamily = architect.split(separator: "/").first.map(String.init) ?? ""
+            let bestChallengerPrefs = [
+                "openai/gpt-5", "google/gemini-2.5-pro",
+                "anthropic/claude-opus", "anthropic/claude-sonnet", "deepseek/deepseek-r1"
+            ]
+            let challenger = bestChallengerPrefs.compactMap { prefix -> String? in
+                let fam = prefix.split(separator: "/").first.map(String.init) ?? ""
+                guard fam != archFamily else { return nil }
+                return models.first { $0.id.lowercased().hasPrefix(prefix) && $0.id != architect }?.id
+            }.first ?? balanced.challenger
+            return (fast: fast, architect: architect, challenger: challenger)
+        }
     }
 }
 
@@ -626,6 +813,10 @@ public struct ConnectionServices {
     @Published public private(set) var selectedEffort: ReasoningEffort = .modelDefault
     @Published public var route: BillingRoute = .chatGPTPlan
     @Published public var compatibleEndpointURL = OpenAICompatibleWire.defaultBaseURL
+    @Published public var autoRoleRouting = true
+    @Published public var fastModelID = ""
+    @Published public var architectModelID = ""
+    @Published public var challengerModelID = ""
     @Published public private(set) var authorizationRevision = UUID()
     @Published public var status = "Connect an AI provider to discuss with Maie."
     @Published public var statusIsVisible = false
@@ -656,6 +847,7 @@ public struct ConnectionServices {
 
     public var providerResource: String {
         switch route {
+        case .openRouter: return OpenRouterWire.resource
         case .chatGPTPlan, .openAIAPI: return OpenAIWire.resource
         case .anthropicAPI: return AnthropicWire.resource
         case .openAICompatible: return compatibleEndpointURL
@@ -668,12 +860,13 @@ public struct ConnectionServices {
     public var isConnected: Bool {
         switch route {
         case .chatGPTPlan: return account != nil
-        case .openAIAPI, .anthropicAPI, .openAICompatible: return true
+        case .openRouter, .openAIAPI, .anthropicAPI, .openAICompatible: return true
         }
     }
 
     public var accountDescription: String {
         switch route {
+        case .openRouter: return "OpenRouter API key"
         case .chatGPTPlan: return account?.email ?? "Not connected"
         case .openAIAPI: return "OpenAI API key"
         case .anthropicAPI: return "Anthropic API key"
@@ -683,6 +876,55 @@ public struct ConnectionServices {
 
     public var currentModel: ModelChoice? { models.first { $0.id == selectedModel } }
     public var effortChoices: [ReasoningEffort] { currentModel?.efforts ?? [.modelDefault] }
+
+    public func setAutoRoleRouting(_ enabled: Bool) {
+        autoRoleRouting = enabled
+        preferences?.set(enabled, forKey: "maie.autoRoleRouting")
+    }
+
+    public func setRoleModel(_ id: String, for role: TaskRole) {
+        switch role {
+        case .fast:
+            fastModelID = id
+            preferences?.set(id, forKey: "maie.role.fast")
+        case .architect:
+            architectModelID = id
+            preferences?.set(id, forKey: "maie.role.architect")
+        case .challenger:
+            challengerModelID = id
+            preferences?.set(id, forKey: "maie.role.challenger")
+        }
+    }
+
+    public func modelID(for role: TaskRole) -> String {
+        let candidate: String
+        switch role {
+        case .fast:
+            candidate = (route == .openRouter && autoRoleRouting) ? fastModelID : selectedModel
+        case .architect:
+            candidate = (route == .openRouter && autoRoleRouting) ? architectModelID : selectedModel
+        case .challenger:
+            candidate = route == .openRouter ? challengerModelID : selectedModel
+        }
+        if !candidate.isEmpty, models.contains(where: { $0.id == candidate }) {
+            return candidate
+        }
+        return selectedModel
+    }
+
+    public func applyOpenRouterPreset(_ preset: OpenRouterRolePreset) {
+        let roles = OpenRouterWire.roles(for: preset, from: models)
+        if !roles.fast.isEmpty { setRoleModel(roles.fast, for: .fast) }
+        if !roles.architect.isEmpty {
+            setRoleModel(roles.architect, for: .architect)
+            selectedModel = roles.architect
+        }
+        if !roles.challenger.isEmpty { setRoleModel(roles.challenger, for: .challenger) }
+    }
+
+    public func modelName(for id: String) -> String {
+        models.first { $0.id == id }?.name ?? id
+    }
 
     private func setStatus(_ text: String, visible: Bool = false) {
         status = text
@@ -708,6 +950,12 @@ public struct ConnectionServices {
         if let savedEndpoint = self.preferences?.string(forKey: "maie.compatibleEndpoint"), !savedEndpoint.isEmpty {
             compatibleEndpointURL = savedEndpoint
         }
+        if self.preferences?.object(forKey: "maie.autoRoleRouting") != nil {
+            autoRoleRouting = self.preferences?.bool(forKey: "maie.autoRoleRouting") ?? true
+        }
+        fastModelID = self.preferences?.string(forKey: "maie.role.fast") ?? ""
+        architectModelID = self.preferences?.string(forKey: "maie.role.architect") ?? ""
+        challengerModelID = self.preferences?.string(forKey: "maie.role.challenger") ?? ""
         // Reading this app's own Keychain item never reuses another app's session.
         // Restart always starts on the ChatGPT route so paid API keys require explicit activation.
         if let id = self.preferences?.string(forKey: "maie.activeAccount"),
@@ -822,6 +1070,11 @@ public struct ConnectionServices {
 
     private func bearer(forceRefresh: Bool = false) async throws -> String {
         switch route {
+        case .openRouter:
+            guard let key = try services.readCredential("openrouter-api-key"), let text = String(data: key, encoding: .utf8), !text.isEmpty else {
+                throw MaieError.message("No OpenRouter API key configured.")
+            }
+            return text
         case .openAIAPI:
             guard let key = try services.readCredential("optional-api-key"), let text = String(data: key, encoding: .utf8), !text.isEmpty else {
                 throw MaieError.message("No OpenAI API key configured.")
@@ -874,6 +1127,21 @@ public struct ConnectionServices {
 
     public func loadModels() async throws {
         switch route {
+        case .openRouter:
+            var request = URLRequest(url: URL(string: OpenRouterWire.resource + "/models")!)
+            request.setValue("Bearer \(try await bearer())", forHTTPHeaderField: "Authorization")
+            let value = try OpenAIWire.json(await services.request(request))
+            models = OpenRouterWire.parseModels(value)
+            let defaults = OpenRouterWire.defaultRoles(from: models)
+            if fastModelID.isEmpty || !models.contains(where: { $0.id == fastModelID }) {
+                setRoleModel(defaults.fast, for: .fast)
+            }
+            if architectModelID.isEmpty || !models.contains(where: { $0.id == architectModelID }) {
+                setRoleModel(defaults.architect, for: .architect)
+            }
+            if challengerModelID.isEmpty || !models.contains(where: { $0.id == challengerModelID }) {
+                setRoleModel(defaults.challenger, for: .challenger)
+            }
         case .chatGPTPlan:
             var request = URLRequest(url: URL(string: OpenAIWire.resource + "/models")!)
             request.setValue("Bearer \(try await bearer())", forHTTPHeaderField: "Authorization")
@@ -918,6 +1186,7 @@ public struct ConnectionServices {
             ?? preferences?.string(forKey: "maie.selectedModel")
             ?? selectedModel
         selectedModel = models.first { $0.id == preferred }?.id
+            ?? (route == .openRouter && !architectModelID.isEmpty ? models.first { $0.id == architectModelID }?.id : nil)
             ?? models.first { $0.id == "gpt-6.1-sol" }?.id
             ?? models.first?.id ?? ""
         verified = false
@@ -933,6 +1202,26 @@ public struct ConnectionServices {
     public func restoreModels() async {
         guard account != nil, route == .chatGPTPlan, models.isEmpty, !busy else { return }
         await refreshModels()
+    }
+
+    public func useOpenRouterKey(_ key: String) async {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !busy, !trimmed.isEmpty else { return }
+        busy = true; defer { busy = false }
+        do {
+            try services.saveCredential(Data(trimmed.utf8), "openrouter-api-key")
+            invalidateAuthorization()
+            route = .openRouter; models = []; selectedModel = ""; verified = false
+            try await loadModels()
+        } catch { setStatus(error.localizedDescription, visible: true) }
+    }
+
+    public func forgetOpenRouterKey() {
+        guard !busy else { return }
+        do {
+            try services.deleteCredential("openrouter-api-key")
+            useChatGPT(); setStatus("OpenRouter key removed. ChatGPT plan selected.", visible: true)
+        } catch { setStatus(error.localizedDescription, visible: true) }
     }
 
     public func useAPIKey(_ key: String) async {
@@ -1045,6 +1334,16 @@ public struct ConnectionServices {
             }
             var request: URLRequest
             switch activeRoute {
+            case .openRouter:
+                let body = OpenAICompatibleWire.chatBody(model: choice, input: input,
+                    instructions: instructions, structuredDraft: structuredDraft)
+                request = URLRequest(url: URL(string: OpenRouterWire.resource + "/chat/completions")!)
+                request.httpMethod = "POST"; request.timeoutInterval = 120
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                request.setValue(OpenRouterWire.referer, forHTTPHeaderField: "HTTP-Referer")
+                request.setValue(OpenRouterWire.appTitle, forHTTPHeaderField: "X-Title")
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONSerialization.data(withJSONObject: body)
             case .chatGPTPlan, .openAIAPI:
                 let body = try OpenAIWire.responseBody(model: choice, effort: effort ?? selectedEffort,
                     input: input, instructions: instructions, structuredDraft: structuredDraft)
@@ -1085,7 +1384,7 @@ public struct ConnectionServices {
         }
         guard http.statusCode == 200 else {
             if http.statusCode == 401 && activeRoute == .chatGPTPlan { needsReauth = true }
-            throw MaieError.message(OpenAIWire.httpErrorMessage(statusCode: http.statusCode, route: activeRoute))
+            throw MaieError.message(OpenAIWire.httpErrorMessage(statusCode: http.statusCode, route: activeRoute, modelID: choice.id))
         }
 
         let text: String
@@ -1110,7 +1409,7 @@ public struct ConnectionServices {
                 }
             }
             text = try stream.result()
-        case .openAICompatible:
+        case .openRouter, .openAICompatible:
             var stream = OpenAICompatibleStream()
             for try await line in bytes.lines {
                 try Task.checkCancellation()
@@ -1127,6 +1426,7 @@ public struct ConnectionServices {
 
     public func signOut() async {
         switch route {
+        case .openRouter: forgetOpenRouterKey(); return
         case .openAIAPI: forgetAPIKey(); return
         case .anthropicAPI: forgetAnthropicKey(); return
         case .openAICompatible: forgetCompatibleEndpoint(); return

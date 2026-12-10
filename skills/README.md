@@ -1,6 +1,6 @@
 # Maie discussion skills
 
-These are the three repo-owned skills used by Maie:
+These are the four repo-owned skills used by Maie:
 
 - [wait-what](wait-what/SKILL.md): re-explain a confusing point with background
   and a concrete example.
@@ -8,6 +8,9 @@ These are the three repo-owned skills used by Maie:
   when the human asks to learn more deeply.
 - [refine](refine/SKILL.md): tighten the human's draft into a short, clear reply
   for Claude, returned only as a proposal from Suggest answer.
+- [evaluate](evaluate/SKILL.md): evaluate choices against the human's
+  architecture brief and saved decisions, explaining reasoning, trade-offs,
+  runner-up and uncertainty.
 
 The SKILL.md bodies are the source for the app's discussion guidance. During
 build, prototype/generate-guidance.py compiles only those three bodies into literal

@@ -60,6 +60,22 @@ class SkillChecks(unittest.TestCase):
             GUIDANCE.generate(HERE.parent, output)
             self.assertIn("    public static let refine = " + GUIDANCE.swift_string(body) + "\n", output.read_text())
 
+    def test_evaluate_skill_is_compiled_as_short_plain_guidance(self):
+        body = GUIDANCE.load_skill(HERE.parent / "skills" / "evaluate" / "SKILL.md", "evaluate")
+        trigger = "EVALUATE: when the human asks to evaluate options"
+        self.assertTrue(body.startswith(trigger))
+        self.assertLessEqual(len(body), 1_600)
+        self.assertLessEqual(len(body.splitlines()), 4)
+        self.assertTrue(all(ord(char) < 128 for char in body))
+        self.assertFalse(any(line.lstrip().startswith(("#", "-", "*", "```")) for line in body.splitlines()))
+        for rule in ["architecture brief", "trade-offs", "runner-up", "conflict", "invent"]:
+            self.assertIn(rule, body)
+        self.assertIn(("evaluate", "evaluate"), GUIDANCE.SKILLS)
+        with tempfile.TemporaryDirectory(prefix="maie-skill-") as temporary:
+            output = Path(temporary) / "generated.swift"
+            GUIDANCE.generate(HERE.parent, output)
+            self.assertIn("    public static let evaluate = " + GUIDANCE.swift_string(body) + "\n", output.read_text())
+
     def test_swift_literals_preserve_text_without_executing_interpolation(self):
         # Preserve Unicode/control/quote coverage with escapes in English source.
         payload = '"quoted"\n\\(fatalError("must stay text"))\r\t\x00\b\f\u2028\u03b1\U0001fae7'

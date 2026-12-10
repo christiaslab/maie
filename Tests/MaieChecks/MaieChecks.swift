@@ -76,6 +76,9 @@ private func shortTempDir(_ prefix: String) throws -> URL {
         checkQuestionNotifier()
         try checkMultiProviderWiresAndStreams()
         try checkCompiledSkillsMatchSource()
+        try await checkTaskRouterAndOverrides()
+        checkOpenRouterModelsAndRoles()
+        try await checkProjectBriefPinnedDocsAndSecondOpinion()
         try await checkProjectMultipleDecisionsPersistenceAndScopeReview()
         try await checkSessionDebouncedPersistenceAndStreaming()
         try await checkQuestionSetsSessionLabelsOptionRetentionAndBoundedHistory()
@@ -125,6 +128,30 @@ private func shortTempDir(_ prefix: String) throws -> URL {
 
         let streaming = "```python\nprint(1)"
         check(DiscussionGuidance.blocks(streaming) == [.codeBlock(language: "python", code: "print(1)")])
+
+        let tableDoc = """
+        | Aspect | Benefit | Risk |
+        | :--- | --- | ---: |
+        | **Seatbelt** | Strong isolation | macOS only |
+        | `Trusted` | Fast [docs](https://example.invalid)
+
+        ```markdown
+        | Not | A | Table |
+        | --- | --- | --- |
+        | inside | code | fence |
+        ```
+        """
+        let tableBlocks = DiscussionGuidance.blocks(tableDoc)
+        check(tableBlocks == [
+            .table(
+                headers: ["Aspect", "Benefit", "Risk"],
+                rows: [
+                    ["**Seatbelt**", "Strong isolation", "macOS only"],
+                    ["`Trusted`", "Fast [docs](https://example.invalid)", ""]
+                ]
+            ),
+            .codeBlock(language: "markdown", code: "| Not | A | Table |\n| --- | --- | --- |\n| inside | code | fence |")
+        ])
         print("PASS: Markdown blocks and inert links")
     }
 
@@ -241,7 +268,8 @@ private func shortTempDir(_ prefix: String) throws -> URL {
             .appendingPathComponent("skills")
         for (name, compiled) in [("wait-what", DiscussionGuidance.explain),
                                  ("teach", DiscussionGuidance.teach),
-                                 ("refine", DiscussionGuidance.refine)] {
+                                 ("refine", DiscussionGuidance.refine),
+                                 ("evaluate", DiscussionGuidance.evaluate)] {
             let file = skillRoot.appendingPathComponent(name).appendingPathComponent("SKILL.md")
             let text = try String(contentsOf: file, encoding: .utf8)
             let body = text.components(separatedBy: "\n---\n").dropFirst().joined(separator: "\n---\n")
@@ -249,6 +277,182 @@ private func shortTempDir(_ prefix: String) throws -> URL {
             check(compiled == body, "Compiled \(name) skill must match SKILL.md exactly")
         }
         print("PASS: Compiled skills match SKILL.md")
+    }
+
+    @MainActor static func checkTaskRouterAndOverrides() async throws {
+        let root = try shortTempDir("maie-route")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let routingFile = root.appendingPathComponent("routing.json")
+        let prefs = RoutingPreferenceStore(file: routingFile)
+
+        let routine = TaskRouter.classify(prompt: "Should I commit and push this formatting?", overrides: prefs.overrides)
+        check(routine.role == .fast && !routine.suggestSecondOpinion)
+
+        let multi = TaskRouter.classify(prompt: "Which should I pick?", question: "Next step?", questionCount: 2, overrides: prefs.overrides)
+        check(multi.role == .architect && !multi.suggestSecondOpinion)
+
+        let high = TaskRouter.classify(prompt: "Major authentication redesign with new schema", overrides: prefs.overrides)
+        check(high.role == .architect && high.suggestSecondOpinion)
+
+        // Greek architectural prompt using Unicode escapes
+        let greekArch = TaskRouter.classify(prompt: "\u{0391}\u{03C1}\u{03C7}\u{03B9}\u{03C4}\u{03B5}\u{03BA}\u{03C4}\u{03BF}\u{03BD}\u{03B9}\u{03BA}\u{03AE} \u{03B1}\u{03C0}\u{03CC}\u{03C6}\u{03B1}\u{03C3}\u{03B7}", overrides: prefs.overrides)
+        check(greekArch.role == .architect && greekArch.suggestSecondOpinion)
+
+        // Recording an override persists and applies on reload; reset restores default.
+        prefs.recordOverride(signal: routine.signal, role: .architect)
+        let reloaded = RoutingPreferenceStore(file: routingFile)
+        let overridden = TaskRouter.classify(prompt: "Should I commit and push this formatting?", overrides: reloaded.overrides)
+        check(overridden.role == .architect)
+        reloaded.reset()
+        let reset = TaskRouter.classify(prompt: "Should I commit and push this formatting?", overrides: reloaded.overrides)
+        check(reset.role == .fast)
+        print("PASS: TaskRouter classification and learned overrides")
+    }
+
+    static func checkOpenRouterModelsAndRoles() {
+        check(BillingRoute.openRouter.usageURL?.host == "openrouter.ai")
+        let payload: [String: Any] = [
+            "data": [
+                ["id": "openrouter/auto", "name": "Auto", "pricing": ["prompt": "0", "completion": "0"]],
+                ["id": "openrouter/free", "name": "Free Models Router", "architecture": ["output_modalities": ["text"]], "pricing": ["prompt": "0", "completion": "0"]],
+                ["id": "google/lyria-3", "name": "Google: Lyria 3", "architecture": ["output_modalities": ["audio"]], "pricing": ["prompt": "0", "completion": "0"]],
+                ["id": "nvidia/nemotron-3-ultra:free", "name": "NVIDIA: Nemotron 3 Ultra (free)", "architecture": ["output_modalities": ["text"]], "pricing": ["prompt": "0", "completion": "0"]],
+                ["id": "qwen/qwen3-32b:free", "name": "Qwen 3 32B (free)", "architecture": ["output_modalities": ["text"]], "pricing": ["prompt": "0", "completion": "0"]],
+                ["id": "google/gemini-2.5-flash:free", "name": "Gemini Flash Free", "pricing": ["prompt": "0", "completion": "0"]],
+                ["id": "anthropic/claude-haiku", "name": "Claude Haiku", "pricing": ["prompt": "0.000001", "completion": "0.000005"]],
+                ["id": "anthropic/claude-opus", "name": "Claude Opus", "pricing": ["prompt": "0.000015", "completion": "0.000075"]],
+                ["id": "anthropic/claude-sonnet-4", "name": "Claude Sonnet 4", "pricing": ["prompt": "0.000003", "completion": "0.000015"]],
+                ["id": "google/gemini-2.5-pro", "name": "Gemini 2.5 Pro", "pricing": ["prompt": "0.00000125", "completion": "0.00001"]]
+            ]
+        ]
+        let parsed = OpenRouterWire.parseModels(payload)
+        check(parsed.count == 8, "openrouter/auto and audio-only models are excluded from explicit picker")
+        check(!parsed.contains { $0.id == "google/lyria-3" })
+        let flash = parsed.first { $0.id == "google/gemini-2.5-flash:free" }!
+        check(flash.isFree && flash.priceLabel == "Free")
+        let sonnet = parsed.first { $0.id == "anthropic/claude-sonnet-4" }!
+        check(sonnet.promptPricePerMillion == 3.0 && sonnet.completionPricePerMillion == 15.0)
+        check(sonnet.priceLabel == "$3.00 / $15.00")
+
+        let roles = OpenRouterWire.defaultRoles(from: parsed)
+        check(roles.fast == "google/gemini-2.5-flash:free")
+        check(roles.architect == "anthropic/claude-sonnet-4")
+        check(roles.challenger == "google/gemini-2.5-pro", "Challenger picks a distinct model family")
+
+        let freeRoles = OpenRouterWire.roles(for: .free, from: parsed)
+        check(parsed.first { $0.id == freeRoles.fast }?.isFree == true)
+        check(parsed.first { $0.id == freeRoles.architect }?.isFree == true)
+        check(parsed.first { $0.id == freeRoles.challenger }?.isFree == true)
+
+        let bestRoles = OpenRouterWire.roles(for: .best, from: parsed)
+        check(bestRoles.fast == "anthropic/claude-haiku")
+        check(bestRoles.architect == "anthropic/claude-opus")
+        check(bestRoles.challenger == "google/gemini-2.5-pro")
+
+        let err402 = OpenAIWire.httpErrorMessage(statusCode: 402, route: .openRouter, modelID: "anthropic/claude-opus")
+        check(err402.contains("HTTP 402") && err402.contains("free model"))
+        let errFree429 = OpenAIWire.httpErrorMessage(statusCode: 429, route: .openRouter, modelID: "google/gemini-2.5-flash:free")
+        check(errFree429.contains("HTTP 429") && errFree429.contains("Free Models Router"))
+        print("PASS: OpenRouter model parsing, pricing, and 3-role defaults")
+    }
+
+    @MainActor static func checkProjectBriefPinnedDocsAndSecondOpinion() async throws {
+        let root = try shortTempDir("maie-brief")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repo = root.appendingPathComponent("paes-repo")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        let handoff = repo.appendingPathComponent("HANDOFF.md")
+        try "# Handoff\nKeep trusted verifier strict.".write(to: handoff, atomically: true, encoding: .utf8)
+
+        let connection = OpenAIConnection(loadSaved: false)
+        connection.route = .openRouter
+        let fastModel = ModelChoice(id: "google/gemini-2.5-flash", name: "Flash")
+        let archModel = ModelChoice(id: "anthropic/claude-sonnet-4", name: "Sonnet")
+        let chalModel = ModelChoice(id: "google/gemini-2.5-pro", name: "Gemini Pro")
+        connection.models = [fastModel, archModel, chalModel]
+        connection.selectedModel = archModel.id
+        connection.setRoleModel(fastModel.id, for: .fast)
+        connection.setRoleModel(archModel.id, for: .architect)
+        connection.setRoleModel(chalModel.id, for: .challenger)
+
+        let projectsFile = root.appendingPathComponent("projects.json")
+        let routingFile = root.appendingPathComponent("routing.json")
+        let routingPrefs = RoutingPreferenceStore(file: routingFile)
+        var capturedModels: [String] = []
+        let projects = ProjectStore(connection: connection, file: projectsFile, routingPreferences: routingPrefs, respond: { preview, _ in
+            capturedModels.append(preview.model)
+            return preview.role == .challenger ? "Challenger critique." : "Primary architecture reply."
+        })
+        projects.open(repo)
+        let pid = projects.project!.id
+        check(projects.saveBrief("Prioritize security and simplicity.", for: pid))
+        check(projects.pinFile(handoff, for: pid))
+
+        // Routine question routes to Fast; architectural question routes to Architect and recommends Second Opinion.
+        projects.setComposer("Should I commit this typo fix?")
+        projects.prepare()
+        check(projects.preview?.model == fastModel.id && projects.preview?.role == .fast)
+        check(projects.preview?.context.contains("Prioritize security and simplicity.") == true)
+        check(projects.preview?.context.contains("Keep trusted verifier strict.") == true)
+        projects.preview = nil
+
+        projects.setComposer("Evaluate our authentication redesign")
+        projects.requestSend()
+        check(projects.preview?.model == archModel.id && projects.preview?.role == .architect)
+        check(projects.preview?.suggestSecondOpinion == true)
+        projects.sendPreview()
+        for _ in 0..<200 where projects.isThinking { await Task.yield() }
+        check(projects.discussion.messages.last?.text == "Primary architecture reply.")
+        check(projects.discussion.messages.last?.suggestSecondOpinion == true)
+
+        // Explicit 1-click Second Opinion calls Challenger
+        projects.requestSecondOpinion()
+        for _ in 0..<200 where projects.isThinking { await Task.yield() }
+        check(capturedModels == [archModel.id, chalModel.id])
+        check(projects.discussion.messages.last?.isSecondOpinion == true)
+        check(projects.discussion.messages.last?.text == "Challenger critique.")
+
+        // Reload preserves brief + pinnedFiles + messages
+        let reloaded = ProjectStore(connection: connection, file: projectsFile, routingPreferences: routingPrefs)
+        check(reloaded.project?.brief == "Prioritize security and simplicity.")
+        check(reloaded.project?.pinnedFiles == [handoff.path])
+        check(reloaded.discussion.messages.count == 3)
+
+        // Claude SessionStore opt-in includes Brief + Pinned docs + Decisions, and supports 1-click Second Opinion
+        var claudeModels: [String] = []
+        let sessions = SessionStore(connection: connection, historyURL: root.appendingPathComponent("sessions.json"),
+                                    persistDebounceMilliseconds: 0, routingPreferences: routingPrefs,
+                                    modelResponder: { preview, _ in
+                                        claudeModels.append(preview.model)
+                                        return preview.role == .challenger ? "Claude second opinion." : "Claude primary reply."
+                                    })
+        sessions.projectDecisionsProvider = { _ in projects.includedDecisions(for: projects.project!) }
+        sessions.projectBriefProvider = { _ in projects.projectBriefContext(for: projects.project!) }
+        let payload: [String: Any] = [
+            "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+            "session_id": "brief-s1", "tool_use_id": "brief-t1", "cwd": repo.path,
+            "tool_input": ["questions": [["question": "Redesign authentication transport?", "multiSelect": false,
+                "options": [["label": "Sockets", "description": "Fast"], ["label": "Files", "description": "Disk"]]]]]
+        ]
+        let env = HookEnvelope(id: UUID(), runID: sessions.runID, pid: getpid(), created: Date(), timeout: 60,
+                               payload: try JSONSerialization.data(withJSONObject: payload))
+        try sessions.ingest(env, handle: MockHookHandle())
+        sessions.enableProjectDecisions(true)
+        sessions.setComposer(SessionStore.evaluateStarter)
+        sessions.requestModel(.discuss)
+        check(sessions.previewNeedsConfirmation)
+        check(sessions.preview?.text.contains("Prioritize security and simplicity.") == true)
+        check(sessions.preview?.text.contains("Keep trusted verifier strict.") == true)
+        sessions.sendPreview()
+        for _ in 0..<200 where !sessions.busySessionIDs.isEmpty { await Task.yield() }
+        check(sessions.activeSession?.discussionMessages.last?.text == "Claude primary reply.")
+
+        sessions.requestSecondOpinion()
+        for _ in 0..<200 where !sessions.busySessionIDs.isEmpty { await Task.yield() }
+        check(claudeModels == [archModel.id, chalModel.id])
+        check(sessions.activeSession?.discussionMessages.last?.isSecondOpinion == true)
+        check(sessions.activeRequest?.draft.isEmpty == true, "Second opinion must never modify the draft")
+        print("PASS: Project brief, pinned docs, role routing, and 1-click Second opinion")
     }
 
     @MainActor static func checkProjectMultipleDecisionsPersistenceAndScopeReview() async throws {

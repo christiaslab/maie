@@ -93,6 +93,41 @@ struct MarkdownView: View {
             .padding(9)
             .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.08), lineWidth: 1))
+        case .table(let headers, let rows):
+            ScrollView(.horizontal, showsIndicators: false) {
+                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                    GridRow {
+                        ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
+                            tableCell(header, bold: true)
+                                .background(Color.primary.opacity(0.06))
+                        }
+                    }
+                    Divider().gridCellUnsizedAxes(.horizontal)
+                    ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
+                        GridRow {
+                            ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+                                tableCell(cell, bold: false)
+                                    .background(rowIndex % 2 == 1 ? Color.primary.opacity(0.025) : .clear)
+                            }
+                        }
+                        if rowIndex + 1 < rows.count {
+                            Divider().gridCellUnsizedAxes(.horizontal)
+                        }
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1), lineWidth: 1))
+            }
         }
+    }
+
+    private func tableCell(_ source: String, bold: Bool) -> some View {
+        Text(DiscussionGuidance.displayText(source))
+            .font(.system(size: max(11, fontSize - 1), weight: bold ? .semibold : .regular))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(minWidth: 72, maxWidth: 230, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
     }
 }

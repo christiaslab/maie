@@ -9,10 +9,10 @@ with no live models or real credentials.
 | Area | Coverage |
 | --- | --- |
 | Claude bridge | Exact answers, one to four questions, review gate, concurrent isolation, receipts, parent/lifetime checks, cancellation, offline pass-through and inactive restoration |
-| Project discussion | Screenshot and checkpoint request inputs, explicit preview, retry, saved decision recall after reopening, folder isolation and removal |
-| Connection | Synthetic RSA/identity validation, sign-in cancellation, stale refresh and send snapshots, explicit billing routes and completed streams |
+| Project discussion | Screenshot and checkpoint request inputs, explicit preview, retry, saved decision recall after reopening, folder isolation and removal, brief/pinned doc context, TaskRouter role routing, OpenRouter text filtering & Free/Balanced/Best presets, and 1-click Second opinion |
+| Connection | Synthetic RSA/identity validation, sign-in cancellation, stale refresh and send snapshots, explicit billing routes, static HTTP 402 / free-tier 429 error messaging, and completed streams |
 | Local state and setup | Bounded history, recovery, deletion, transcript filtering, idempotent project-local hook setup and conflict preservation |
-| Presentation and guidance | Notice and banner deduplication, per-page drafts, window zoom, literal skill compilation and inert Markdown links |
+| Presentation and guidance | Notice and banner deduplication, per-page drafts, window zoom, literal skill compilation (wait-what, teach, refine, evaluate), native Markdown tables, and inert Markdown links |
 
 ## Live and UI checks
 
@@ -21,12 +21,11 @@ with no live models or real credentials.
   the reviewed drafts exactly. The owner also checked cancellation, quiet
   arrival, proposal refinement and reduced motion. The isolated UI harness
   exercised concurrent arrivals, window controls and exact helper receipts.
-- **Project discussion, December 10, 2026.** The bundled UI sent a synthetic
-  screenshot via ChatGPT plan inference. The model read the tile statuses and
-  identified the purple triangle. In a new discussion with zero prior messages,
-  it recalled the saved test identifier, release condition and rationale.
-  A replay from isolated UI captures is available in the
-  [project demo](demo/maie-project-demo.mp4).
+- **Project discussion, December 10, 2026.** Verified project brief & pinned `.md`
+  context, automatic `Fast` / `Architect` role routing, and explicit
+  `Second opinion recommended` gating against OpenRouter `:free` endpoints. The
+  three synthetic screenshots in [docs/demo](demo/STORYBOARD.md) capture the
+  unified workspace, OpenRouter presets, and bridged Claude Code question flow.
 - The detailed [October development log](https://github.com/christiaslab/maie/blob/934934c098270346f452d2baf78272612ade8874/docs/VALIDATION.md)
   remains available in Git history.
 

@@ -59,8 +59,9 @@ final class ThinkingPanel: NSWindow {
 
 @MainActor final class MaieAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate {
     private let connection = OpenAIConnection()
-    private lazy var store = SessionStore(connection: connection)
-    private lazy var projects = ProjectStore(connection: connection, preferences: .standard)
+    private let routingPreferences = RoutingPreferenceStore()
+    private lazy var store = SessionStore(connection: connection, routingPreferences: routingPreferences)
+    private lazy var projects = ProjectStore(connection: connection, preferences: .standard, routingPreferences: routingPreferences)
     private let notifier = QuestionNotifier(center: SystemQuestionNotificationCenter())
     private var panel: ThinkingPanel!
     private var statusItem: NSStatusItem!
@@ -102,6 +103,10 @@ final class ThinkingPanel: NSWindow {
         store.projectDecisionsProvider = { [weak self] folder in
             guard let self, let project = self.projects.projectMatching(folder: folder) else { return [] }
             return self.projects.includedDecisions(for: project)
+        }
+        store.projectBriefProvider = { [weak self] folder in
+            guard let self, let project = self.projects.projectMatching(folder: folder) else { return "" }
+            return self.projects.projectBriefContext(for: project)
         }
         store.onPendingQuestionsChange = { [weak self] in
             self?.updatePendingIndicator()

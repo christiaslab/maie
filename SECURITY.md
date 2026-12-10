@@ -10,8 +10,9 @@ OS, a modified helper and external backups are outside this boundary.
 - Maie uses its own OpenAI OAuth registration. Its IPv4 loopback callback
   checks state, PKCE and nonce. The app verifies the issuer's RS256 signature
   and validates issuer, audience, subject and expiry. Tokens and optional API
-  keys (OpenAI, Anthropic, or OpenAI-compatible) are stored in macOS Keychain.
-  Account or route changes invalidate pending refreshes and previews.
+  keys (OpenRouter, OpenAI, Anthropic, or local/custom endpoints) are stored in
+  macOS Keychain. Account or route changes invalidate pending refreshes and
+  previews.
 - Custom OpenAI-compatible endpoints require HTTPS for remote hosts; plain HTTP
   is accepted only for loopback (`localhost`, `127.0.0.1`, `::1`).
 - A model request needs an explicit action. Project discussion confirms the

@@ -15,16 +15,17 @@ reopen it.
 
 ## Connection
 
-Open **Connection** and pick a route explicitly:
+Open **Connection** and pick a provider explicitly:
 
+- **OpenRouter:** One API key for Claude, GPT, Gemini, and free models with
+  live token pricing and automatic **Fast / Architect / Challenger** role
+  routing (and 1-click **Second opinion**).
 - **ChatGPT plan:** Click **Continue with ChatGPT**, complete sign-in in your
-  browser, choose a model, and optionally run **Connection check → Check
-  connection**.
-- **OpenAI API key / Anthropic API key:** Enter a key to activate separate API
-  billing. Errors never switch routes. Restart returns to the ChatGPT route.
-- **OpenAI-compatible / Local:** Enter an endpoint URL (e.g.
-  `http://localhost:11434/v1` for Ollama or `https://…` for a remote server),
-  optional API key, and optional manual model ID if `/models` is unsupported.
+  browser, choose a model, and optionally run **Check connection → Test reply**.
+- **Claude / OpenAI API key:** Enter a key to activate separate API billing.
+  Errors never switch routes. Restart returns to the ChatGPT route.
+- **Local:** Enter an endpoint URL (e.g. `http://localhost:11434/v1` for Ollama
+  or `https://…` for a remote server), optional API key, and optional model name.
 
 The **Manage usage** link opens the matching billing page for your active
 route. Enter your Mac password only in the system Keychain dialog.

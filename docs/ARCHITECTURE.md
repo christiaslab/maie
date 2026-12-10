@@ -36,33 +36,47 @@ draft remains authoritative. Unknown fields in the original tool input survive.
 
 ## Model requests and providers
 
-Maie supports four explicit routes via `BillingRoute` (`ChatGPT plan`, `OpenAI
-API`, `Anthropic API`, and `OpenAI-compatible endpoint`). Errors never fall back
-to another route or billing method. Restart defaults to the ChatGPT route so
-paid API keys require explicit activation.
+Maie supports five explicit routes via `BillingRoute` (`OpenRouter`, `ChatGPT
+plan`, `OpenAI API`, `Anthropic API`, and `Local / custom`). Errors never fall
+back to another route or billing method. Restart defaults to the ChatGPT route
+so paid API keys require explicit activation.
+
+When using OpenRouter with `autoRoleRouting` enabled, `TaskRouter` classifies
+the prompt/question locally (zero network cost) into `Fast` (routine tasks,
+explanations, draft refinement) or `Architect` (multi-question sets, high-stakes
+architectural topics), and highlights `Second opinion recommended` when a
+`Challenger` critique from a distinct model family is worthwhile. The user can
+override the role at any time (recorded locally in `routing.json`), and
+`Challenger` never runs automatically — it requires an explicit click on **Second
+opinion**.
 
 Discussion requests stream Server-Sent Events (SSE) deltas live into the UI and
 commit the final message only on a completed stream. Structured **Suggest
-answer** requests stay buffered until JSON schema validation succeeds. Replies
-render as native static SwiftUI Markdown blocks (headings, lists, blockquotes,
-and code blocks) with all inline links stripped inert and no WebView. The app
-gives models no tools or access to project files.
+answer** requests stay buffered until JSON schema validation succeeds. Replies render as native static SwiftUI Markdown blocks (headings, lists, blockquotes,
+tables via `MarkdownBlock.table`, and code blocks) with all inline links stripped
+inert and no WebView. OpenRouter's model parser excludes non-text output
+endpoints (such as audio/music models) and supports 1-click **Free / Balanced / Best**
+role presets. The app gives models no tools or arbitrary access to project files;
+only user-pinned `.md` files (up to 3, bounded to 12 KiB each) are read when
+explicitly included.
 
 Claude discussion includes the current question and options, the draft, up to
 24 recent Maie messages, and up to three prior submitted answers. Optional
 Claude history reads only matching canonical user/assistant text from the last
 256 KiB of the transcript, with a 12,000-character excerpt. Optional project
-decisions (off by default) include saved decisions from the folder-matched
-project and require fresh scope confirmation when enabled.
+context (off by default) includes the folder-matched project's Architecture
+Brief, pinned `.md` docs, and saved decisions, requiring fresh scope
+confirmation when enabled or edited.
 
 Project discussion confirms the first send per project/app run, any change to
-included decisions or connection/billing, and **every** message carrying a new
-screenshot or text checkpoint. Plain-text follow-ups within an approved scope
-send directly (with an explicit preview button always available). Payloads
-include the folder name, selected saved decisions, up to 12 bounded messages
-(UTF-8 safe 6,000-byte truncation), and the current prompt with any attached
-checkpoint or in-memory resized JPEG screenshot. Project discussion has no path
-to Claude tool approval and never auto-saves decisions.
+included decisions, brief, pinned docs, or connection/billing, and **every**
+message carrying a new screenshot or note. Plain-text follow-ups within an
+approved scope send directly (with an explicit preview button always available).
+Payloads include the project name, brief, pinned doc excerpts, selected saved
+decisions, up to 12 bounded messages (UTF-8 safe 6,000-byte truncation), and the
+current prompt with any attached note or in-memory resized JPEG screenshot.
+Project discussion has no path to Claude tool approval and never auto-saves
+decisions.
 
 ## Local state and limits
 
@@ -90,10 +104,10 @@ and stops the bridge. Motion respects the system reduced-motion preference.
 | Area | Source |
 | --- | --- |
 | Package manifest | `Package.swift` |
-| Core storage, guidance & block Markdown | `Sources/MaieCore/LocalStorage.swift`, `DiscussionGuidance.swift` |
+| Core storage, guidance & routing | `Sources/MaieCore/LocalStorage.swift`, `DiscussionGuidance.swift`, `TaskRouter.swift` |
 | Hook protocol & Unix socket bridge | `Sources/MaieCore/HookCore.swift`, `HookTransport.swift`, `Sources/MaieHook/HookMain.swift` |
 | Multi-provider connection & streaming | `Sources/MaieCore/ProviderConnection.swift` |
 | Claude sessions & project decisions | `Sources/MaieCore/SessionModel.swift`, `ProjectStore.swift`, `QuestionNotifier.swift` |
 | Native macOS UI | `Sources/MaieApp/MaieApp.swift`, `MainView.swift`, `ProjectDiscussionView.swift`, `ConnectionView.swift`, `MarkdownView.swift`, `Theme.swift` |
-| Discussion guidance skills | [Three reviewed skill bodies](../skills/README.md), compiled into Swift by `prototype/generate-guidance.py` |
-| Build, setup & checks | `prototype/build.sh`, `prototype/setup-hook.py`, `Tests/MaieCoreTests/MaieCoreTests.swift`, `prototype/BridgeChecks.py`, `prototype/SetupHookChecks.py`, `prototype/SkillChecks.py` |
+| Discussion guidance skills | [Four reviewed skill bodies](../skills/README.md), compiled into Swift by `prototype/generate-guidance.py` |
+| Build, setup & checks | `prototype/build.sh`, `prototype/setup-hook.py`, `Tests/MaieChecks/MaieChecks.swift`, `prototype/BridgeChecks.py`, `prototype/SetupHookChecks.py`, `prototype/SkillChecks.py` |

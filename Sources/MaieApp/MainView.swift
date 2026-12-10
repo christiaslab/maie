@@ -114,6 +114,8 @@ final class MainPresentation: ObservableObject {
     @Published var showsSessions = false
     @Published var showsConnection = false
     @Published var showsDecisions = false
+    @Published var decisionsTab = 0
+    @Published var briefDraft = ""
     @Published var showsContext = false
     @Published var showsDetails = false
     @Published var showsPreview = false
@@ -349,7 +351,8 @@ struct MainView: View {
             .help(connection.needsReauth ? "Sign in again" : "Connection")
             .accessibilityLabel("Connection")
             .popover(isPresented: $presentation.showsConnection, arrowEdge: .bottom) {
-                ConnectionView(connection: connection).disabled(!store.busySessionIDs.isEmpty || projects.isThinking)
+                ConnectionView(connection: connection, routingPreferences: store.routingPreferences)
+                    .disabled(!store.busySessionIDs.isEmpty || projects.isThinking)
             }
         }
         .padding(.leading, 18).padding(.trailing, 12).padding(.vertical, 8)
@@ -447,12 +450,17 @@ struct MainView: View {
             }
 
             if let project = currentProject {
-                Button { presentation.showsDecisions.toggle() } label: {
+                Button {
+                    presentation.briefDraft = project.brief
+                    presentation.showsDecisions.toggle()
+                } label: {
                     let included = projects.includedDecisions(for: project).count
                     let total = project.decisions.count
-                    Text(total == 0 ? "Decisions" : "Decisions · \(included)")
+                    let hasBrief = !project.brief.isEmpty || !project.pinnedFiles.isEmpty
+                    let label = total > 0 ? "Brief & Decisions · \(included)" : (hasBrief ? "Brief · active" : "Brief & Decisions")
+                    Text(label)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(total > 0 ? theme.ink : theme.muted)
+                        .foregroundStyle((total > 0 || hasBrief) ? theme.ink : theme.muted)
                 }
                 .buttonStyle(.plain)
                 .popover(isPresented: $presentation.showsDecisions, arrowEdge: .bottom) {
@@ -545,12 +553,9 @@ struct MainView: View {
                 Button("Remove Project…", role: .destructive) { presentation.confirmsRemoveProject = true }
             }
         } label: {
-            HStack(spacing: 5) {
-                Text(workspaceTitle).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 8)).foregroundStyle(theme.muted)
-            }
+            Text(workspaceTitle).font(.system(size: 12, weight: .semibold)).lineLimit(1)
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .menuStyle(.borderlessButton).fixedSize()
         .help(currentProject?.folder ?? workspaceTitle)
     }
 
@@ -645,54 +650,119 @@ struct MainView: View {
 
     private func decisionsPopover(_ project: SavedProject) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Decisions").font(.system(size: 19, design: .serif))
-                Spacer()
-                Button("+ New") {
-                    projects.error = ""
-                    presentation.showsDecisions = false
-                    presentation.editDecision = DecisionEditTarget(project: project, existingID: nil, title: "", text: "")
-                }.disabled(projects.isThinking)
+            Picker("Section", selection: $presentation.decisionsTab) {
+                Text("Decisions").tag(0)
+                Text("Brief & Docs").tag(1)
             }
-            if project.decisions.isEmpty {
-                Text("Save key decisions and why you made them so Maie remembers them across chats.")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(project.decisions) { decision in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 8) {
-                                    Toggle(isOn: Binding(
-                                        get: { projects.isDecisionIncluded(decision.id) },
-                                        set: { projects.setDecisionIncluded(decision.id, included: $0) }
-                                    )) {
-                                        Text(decision.displayTitle).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                                    }.toggleStyle(.switch).controlSize(.mini).disabled(projects.isThinking)
-                                    Spacer()
-                                    Button("Edit") {
-                                        projects.error = ""
-                                        presentation.showsDecisions = false
-                                        presentation.editDecision = DecisionEditTarget(project: project, existingID: decision.id,
-                                            title: decision.title, text: decision.text)
-                                    }.buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(.secondary)
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            if presentation.decisionsTab == 0 {
+                HStack {
+                    Text("Decisions").font(.system(size: 18, design: .serif))
+                    Spacer()
+                    Button("+ New") {
+                        projects.error = ""
+                        presentation.showsDecisions = false
+                        presentation.editDecision = DecisionEditTarget(project: project, existingID: nil, title: "", text: "")
+                    }.disabled(projects.isThinking)
+                }
+                if project.decisions.isEmpty {
+                    Text("Save key decisions and why you made them so Maie remembers them across chats.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(project.decisions) { decision in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 8) {
+                                        Toggle(isOn: Binding(
+                                            get: { projects.isDecisionIncluded(decision.id) },
+                                            set: { projects.setDecisionIncluded(decision.id, included: $0) }
+                                        )) {
+                                            Text(decision.displayTitle).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                                        }.toggleStyle(.switch).controlSize(.mini).disabled(projects.isThinking)
+                                        Spacer()
+                                        Button("Edit") {
+                                            projects.error = ""
+                                            presentation.showsDecisions = false
+                                            presentation.editDecision = DecisionEditTarget(project: project, existingID: decision.id,
+                                                title: decision.title, text: decision.text)
+                                        }.buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(.secondary)
+                                    }
+                                    Text(decision.text).font(.system(size: 11)).foregroundStyle(.secondary)
+                                        .lineLimit(3).textSelection(.enabled)
                                 }
-                                Text(decision.text).font(.system(size: 11)).foregroundStyle(.secondary)
-                                    .lineLimit(3).textSelection(.enabled)
+                                if decision.id != project.decisions.last?.id { Divider() }
                             }
-                            if decision.id != project.decisions.last?.id { Divider() }
+                        }
+                    }.frame(maxHeight: 220)
+                }
+                if store.showsProjectDiscussion && !projects.discussion.messages.isEmpty {
+                    Divider()
+                    Button("Suggest decision from chat") {
+                        presentation.showsDecisions = false
+                        projects.suggestDecisionFromDiscussion()
+                    }.disabled(projects.isThinking || connection.busy || !store.busySessionIDs.isEmpty)
+                }
+            } else {
+                Text("Architecture Brief").font(.system(size: 18, design: .serif))
+                Text("Paste architecture principles or roadmap notes. Kept locally and shared when active.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                TextEditor(text: $presentation.briefDraft)
+                    .font(.system(size: 12)).frame(height: 130)
+                    .border(.secondary.opacity(0.25))
+                HStack {
+                    Spacer()
+                    Button("Save Brief") {
+                        _ = projects.saveBrief(presentation.briefDraft, for: project.id)
+                    }.buttonStyle(.borderedProminent).controlSize(.small)
+                        .disabled(projects.isThinking || presentation.briefDraft.trimmingCharacters(in: .whitespacesAndNewlines) == project.brief)
+                }
+                Divider()
+                HStack {
+                    Text("Pinned .md docs (\(project.pinnedFiles.count)/\(ProjectStore.maxPinnedFiles))")
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("+ Pin file…") { chooseFileToPin(to: project.id) }
+                        .controlSize(.small)
+                        .disabled(projects.isThinking || project.pinnedFiles.count >= ProjectStore.maxPinnedFiles)
+                }
+                if !project.pinnedFiles.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(project.pinnedFiles, id: \.self) { path in
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.text").font(.system(size: 10)).foregroundStyle(.secondary)
+                                Text(URL(fileURLWithPath: path).lastPathComponent)
+                                    .font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
+                                    .help(path)
+                                Spacer()
+                                Button {
+                                    _ = projects.unpinFile(path, for: project.id)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(.secondary)
+                                }.buttonStyle(.plain)
+                            }
                         }
                     }
-                }.frame(maxHeight: 240)
+                }
             }
-            if store.showsProjectDiscussion && !projects.discussion.messages.isEmpty {
-                Divider()
-                Button("Suggest decision from chat") {
-                    presentation.showsDecisions = false
-                    projects.suggestDecisionFromDiscussion()
-                }.disabled(projects.isThinking || connection.busy || !store.busySessionIDs.isEmpty)
+        }.font(.system(size: 12)).padding(18).frame(width: 360)
+    }
+
+    private func chooseFileToPin(to projectID: UUID) {
+        let panel = NSOpenPanel()
+        panel.title = "Pin Markdown or Text Document"
+        panel.prompt = "Pin"
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            if response == .OK, let url = panel.url {
+                _ = projects.pinFile(url, for: projectID)
             }
-        }.font(.system(size: 12)).padding(18).frame(width: 340)
+        }
+        if let window = NSApp.keyWindow { panel.beginSheetModal(for: window, completionHandler: finish) }
+        else { panel.begin(completionHandler: finish) }
     }
 
     // MARK: - Claude Question Card
@@ -860,6 +930,7 @@ struct MainView: View {
 
     private func contextControls(_ session: SavedSession) -> some View {
         let matchingDecisions = store.matchingProjectDecisions(for: session)
+        let hasBrief = !store.matchingProjectBrief(for: session).isEmpty
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Toggle("Include Claude history", isOn: Binding(get: { session.contextEnabled }, set: store.enableContext))
@@ -869,11 +940,15 @@ struct MainView: View {
                 Button("View") { presentation.showsContext = true }.font(.system(size: 10)).buttonStyle(.plain).foregroundStyle(theme.muted)
                     .popover(isPresented: $presentation.showsContext) { contextPopover }
             }
-            if !matchingDecisions.isEmpty {
-                Toggle("Include project decisions (\(matchingDecisions.count))",
+            if hasBrief || !matchingDecisions.isEmpty {
+                let parts = [
+                    hasBrief ? "Brief" : nil,
+                    matchingDecisions.isEmpty ? nil : "\(matchingDecisions.count) decision\(matchingDecisions.count == 1 ? "" : "s")"
+                ].compactMap { $0 }.joined(separator: " · ")
+                Toggle("Include project context (\(parts))",
                        isOn: Binding(get: { session.includesProjectDecisions }, set: store.enableProjectDecisions))
                     .toggleStyle(.switch).controlSize(.mini).font(.system(size: 11))
-                    .help("Include this project's saved decisions when asking Maie")
+                    .help("Include this project's architecture brief and saved decisions when asking Maie")
             }
         }
     }
@@ -896,22 +971,34 @@ struct MainView: View {
     }
 
     private func discussion(_ session: SavedSession, request: SavedRequest) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let messages = store.discussionMessages(for: request)
+        return VStack(alignment: .leading, spacing: 14) {
             Rectangle().fill(theme.line).frame(height: 1)
-            if store.discussionMessages(for: request).isEmpty {
-                HStack {
+            if messages.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
                     Text("Ask Maie about these options").font(.system(size: 14, design: .serif))
-                    Spacer()
-                    Button("Explain options") {
-                        store.requestModel(.discuss, starter: "I do not understand these options. Please explain them simply.")
+                    HStack(spacing: 10) {
+                        Button("Evaluate options") {
+                            store.requestModel(.discuss, starter: SessionStore.evaluateStarter)
+                        }
+                        .buttonStyle(.borderedProminent).controlSize(.small)
+                        Button("Explain simply") {
+                            store.requestModel(.discuss, starter: "I do not understand these options. Please explain them simply.")
+                        }
+                        .buttonStyle(.plain).font(.system(size: 11, weight: .medium)).foregroundStyle(theme.accent)
                     }
-                    .buttonStyle(.plain).font(.system(size: 11, weight: .medium)).foregroundStyle(theme.accent)
                 }
             }
-            ForEach(store.discussionMessages(for: request)) { message in
+            ForEach(messages) { message in
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text(message.role == "user" ? "You" : "maie")
+                        if message.role == "user" {
+                            Text("You")
+                        } else if message.isSecondOpinion == true || message.kind == "second-opinion" {
+                            Text(message.modelLabel.map { "second opinion · \($0)" } ?? "second opinion")
+                        } else {
+                            Text(message.modelLabel.map { "maie · \($0)" } ?? "maie")
+                        }
                         if message.requestID != store.activeRequestID,
                            let index = session.discussionMessages.firstIndex(where: { $0.id == message.id }),
                            index == 0 || session.discussionMessages[index - 1].requestID != message.requestID {
@@ -932,6 +1019,29 @@ struct MainView: View {
                             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     } else {
                         MarkdownView(source: message.text)
+                    }
+                    if message.id == messages.last?.id &&
+                        message.role == "assistant" &&
+                        message.isSecondOpinion != true &&
+                        message.kind != "second-opinion" &&
+                        !store.busySessionIDs.contains(session.id) &&
+                        !connection.busy {
+                        let recommended = message.suggestSecondOpinion == true || store.currentRouting.suggestSecondOpinion
+                        let challengerName = connection.modelName(for: connection.modelID(for: .challenger))
+                        Button { store.requestSecondOpinion() } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.triangle.branch").font(.system(size: 10))
+                                Text(recommended ? "Second opinion recommended" : "Second opinion")
+                                    .font(.system(size: 11, weight: recommended ? .medium : .regular))
+                            }
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(recommended ? theme.accent.opacity(0.14) : theme.surface, in: Capsule())
+                            .overlay(Capsule().stroke(recommended ? theme.accent.opacity(0.35) : theme.line, lineWidth: 1))
+                            .foregroundStyle(recommended ? theme.accent : theme.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Ask \(challengerName) for an independent critique")
+                        .padding(.top, 4)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -962,7 +1072,12 @@ struct MainView: View {
         let canSend = !request.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.busySessionIDs.contains(session.id)
         return VStack(alignment: .leading, spacing: compact ? 4 : 7) {
             HStack {
-                ModelPicker(connection: connection).disabled(!store.busySessionIDs.isEmpty)
+                ModelPicker(
+                    connection: connection,
+                    routing: store.currentRouting,
+                    roleOverride: store.roleOverride,
+                    onSelectRole: { store.overrideRole($0) }
+                ).disabled(!store.busySessionIDs.isEmpty)
                 Spacer()
             }
             HStack(alignment: .bottom, spacing: 8) {
@@ -1067,7 +1182,7 @@ struct MainView: View {
         VStack(alignment: .leading, spacing: 12) {
             if let preview = store.preview {
                 Text(preview.action.title).font(.system(size: 20, design: .serif))
-                Text("\(connection.models.first { $0.id == preview.model }?.name ?? preview.model) · \(preview.billing)")
+                Text("\(preview.modelLabel) (\(preview.role.label)) · \(preview.billing)")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 if store.previewNeedsConfirmation {
                     Text("Follow-ups in this session send directly.")
