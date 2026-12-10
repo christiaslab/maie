@@ -58,7 +58,7 @@ class SkillChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="maie-skill-") as temporary:
             output = Path(temporary) / "generated.swift"
             GUIDANCE.generate(HERE.parent, output)
-            self.assertIn("    static let refine = " + GUIDANCE.swift_string(body) + "\n", output.read_text())
+            self.assertIn("    public static let refine = " + GUIDANCE.swift_string(body) + "\n", output.read_text())
 
     def test_swift_literals_preserve_text_without_executing_interpolation(self):
         # Preserve Unicode/control/quote coverage with escapes in English source.

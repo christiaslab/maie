@@ -1,5 +1,6 @@
 .DS_Store
 .build/
+Sources/MaieCore/Generated/DiscussionSkills.generated.swift
 .env
 .env.*
 !.env.example

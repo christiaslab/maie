@@ -1,90 +1,99 @@
 # Architecture
 
-Maie is a native SwiftUI/AppKit macOS app with a small command-line hook helper.
-Python handles setup and offline checks. The app has no third-party runtime
-packages.
+Maie is a zero-dependency native SwiftUI/AppKit macOS app and command-line hook
+helper organized as a Swift Package (`Package.swift`). Python handles hook setup
+and offline process/skill checks.
 
-## Request flow
+## Request flow (Claude Code hook)
 
-1. Claude Code invokes the helper before `AskUserQuestion`.
-2. The helper validates one to four questions and writes a per-request packet
-   in Maie's private application-support directory.
-3. Maie keeps the discussion, model proposal and human draft distinct.
-4. Only **Send to Claude** returns approved answers. Sets require a final review
-   and are submitted together.
+1. Claude Code invokes `maie-hook` before `AskUserQuestion`.
+2. `maie-hook` validates one to four questions and connects to Maie's local
+   Unix domain socket (`bridge/s`, `0600` inside `0700` directory, falling back
+   to a per-user `/tmp/maie-u<uid>/` hash path when `sun_path` would exceed
+   macOS's 104-byte limit).
+3. If Maie is not listening, `maie-hook` returns `{}` immediately so Claude Code
+   shows its own prompt.
+4. Maie verifies peer UID (`getpeereid`) and peer PID (`LOCAL_PEERPID`) via the
+   macOS kernel, holds the connection open with event-driven `DispatchSourceRead`
+   monitoring (zero idle disk writes or polling timers), and keeps discussion,
+   model proposals, and the human draft distinct.
+5. Only **Send to Claude** writes a `HookDecision` back over that connection.
+   Sets require a final review and are submitted together.
+6. `maie-hook` checks session, request, tool-use IDs, parent process, and the
+   continuous-clock deadline before writing the approved answer to stdout, then
+   sends a `HookReceipt` back over the socket.
 
-Session, request, tool-use and app-run IDs bind the answer. The helper checks
-the parent process, heartbeat and continuous-clock deadline before returning
-it. A set shares one deadline and receipt. Its pages have distinct local IDs,
-drafts, composers, proposals and discussions.
-
-The helper waits up to 30 minutes. The host timeout is 1,830 seconds. Without
-a recent service lease, the helper returns no decision and Claude uses its
-own prompt. Cancellation, expiry, disconnection and invalid input deny the
-request without authorizing any answer. Denials direct Claude to ask again and
-reject generic follow-ups as approval. A competing hook can still block a
-returned answer. Restart preserves history and marks old waiting sets inactive.
+The helper waits up to 30 minutes (host timeout: 1,830 seconds). Cancellation,
+expiry, server disconnect, and invalid input deny the request without
+authorizing any answer. Denials direct Claude to ask again and reject generic
+follow-ups as approval. Restart preserves history and marks old waiting sets
+inactive.
 
 Answer keys must match the original question text exactly, so duplicate
 questions are rejected. Multi-select is a strict JSON boolean, defaulting to
 false when omitted. Selected labels are joined with commas, and the editable
 draft remains authoritative. Unknown fields in the original tool input survive.
-Optional group fields keep older single-question history readable.
 
-## Model requests
+## Model requests and providers
+
+Maie supports four explicit routes via `BillingRoute` (`ChatGPT plan`, `OpenAI
+API`, `Anthropic API`, and `OpenAI-compatible endpoint`). Errors never fall back
+to another route or billing method. Restart defaults to the ChatGPT route so
+paid API keys require explicit activation.
+
+Discussion requests stream Server-Sent Events (SSE) deltas live into the UI and
+commit the final message only on a completed stream. Structured **Suggest
+answer** requests stay buffered until JSON schema validation succeeds. Replies
+render as native static SwiftUI Markdown blocks (headings, lists, blockquotes,
+and code blocks) with all inline links stripped inert and no WebView. The app
+gives models no tools or access to project files.
 
 Claude discussion includes the current question and options, the draft, up to
-24 recent Maie messages and up to three prior submitted answers. Optional
+24 recent Maie messages, and up to three prior submitted answers. Optional
 Claude history reads only matching canonical user/assistant text from the last
-256 KiB of the transcript, with a 12,000-character excerpt.
+256 KiB of the transcript, with a 12,000-character excerpt. Optional project
+decisions (off by default) include saved decisions from the folder-matched
+project and require fresh scope confirmation when enabled.
 
-The first Claude model action per session and app run confirms connection and
-data scope. A different account, billing route, session or newly included
-transcript source requires confirmation. Model and effort changes invalidate
-an open preview. Sending rechecks the snapshot and the connection revision
-around token refresh. Old refreshes and model tasks cannot overwrite or clear
-their replacements.
-
-Project discussion previews every send through the same Responses transport.
-The payload includes the folder name, the optional user-saved decision, up to
-12 bounded messages, and the current prompt with any pasted checkpoint or
-screenshot. The image is resized and re-encoded in memory for that send.
-Project discussion has no path to Claude tool approval.
-
-**Suggest answer** requests a structured proposal or clarification. The latest
-draft takes precedence over earlier preferences. Replies use native inline
-Markdown with inert links. The app gives models no tools or access to project
-files.
+Project discussion confirms the first send per project/app run, any change to
+included decisions or connection/billing, and **every** message carrying a new
+screenshot or text checkpoint. Plain-text follow-ups within an approved scope
+send directly (with an explicit preview button always available). Payloads
+include the folder name, selected saved decisions, up to 12 bounded messages
+(UTF-8 safe 6,000-byte truncation), and the current prompt with any attached
+checkpoint or in-memory resized JPEG screenshot. Project discussion has no path
+to Claude tool approval and never auto-saves decisions.
 
 ## Local state and limits
 
 Keychain stores OAuth tokens and optional API keys. Private application-support
-JSON stores account labels, an opaque host ID, Claude history and drafts, and
-`projects.json` with the canonical folder path and one editable decision per
-folder. Permissions are `0700` for directories and `0600` for files. Project
-discussions and attachments stay in memory.
+JSON (`0700` directories, `0600` files) stores account labels, an opaque host
+ID, Claude history and drafts (`sessions.json`), and `projects.json` with
+canonical folder paths, multiple titled decisions per folder, and local project
+discussions (never storing screenshot image bytes on disk).
 
-The read/write cap for history and projects is 8,000,000 bytes. Atomic
-replacement preserves the previous file when a write exceeds the cap. Model
-text is bounded to 256 KiB, answers to Claude to 8 KiB each, original bridge
-input to 64 KiB, and decision packets to 512 KiB.
+Rapid typing in Claude drafts and composers is debounced (400 ms) and flushed
+immediately on submit, cancel, window hide, app deactivate, or quit. The
+read/write cap for history and projects is 8,000,000 bytes with atomic
+replacement preserving the previous file on overflow.
 
 ## Presentation
 
 Arrivals leave the current editor and window focus in place. The notice and
 menu-bar leaf offer explicit navigation to live questions. A background banner
 uses `osascript` with only the session label and question count passed as
-arguments. Hiding the window leaves requests live. Quitting stops the bridge.
-Motion respects the system reduced-motion preference.
+arguments. Hiding the window leaves requests live; quitting closes the socket
+and stops the bridge. Motion respects the system reduced-motion preference.
 
 ## Source map
 
 | Area | Source |
 | --- | --- |
-| App, window and notifications | `prototype/PrototypeApp.swift`, `QuestionNotifier.swift` |
-| Claude sessions and drafting | `prototype/SessionModel.swift`, `PrototypeView.swift` |
-| Project discussion and decisions | `prototype/ProjectStore.swift`, `ProjectDiscussionView.swift` |
-| Connection, transport and storage | `prototype/OpenAIConnection.swift`, `ConnectionView.swift`, `LocalStorage.swift` |
-| Claude hook and setup | `prototype/HookMain.swift`, `HookTransport.swift`, `setup-hook.py`, `spike/HookCore.swift` |
-| Discussion guidance | [Three reviewed skill bodies](../skills/README.md), compiled into Swift by `prototype/generate-guidance.py` |
-| Build and checks | `prototype/build.sh`, `ModelChecks.swift`, `BridgeChecks.py`, `SetupHookChecks.py`, `SkillChecks.py` |
+| Package manifest | `Package.swift` |
+| Core storage, guidance & block Markdown | `Sources/MaieCore/LocalStorage.swift`, `DiscussionGuidance.swift` |
+| Hook protocol & Unix socket bridge | `Sources/MaieCore/HookCore.swift`, `HookTransport.swift`, `Sources/MaieHook/HookMain.swift` |
+| Multi-provider connection & streaming | `Sources/MaieCore/ProviderConnection.swift` |
+| Claude sessions & project decisions | `Sources/MaieCore/SessionModel.swift`, `ProjectStore.swift`, `QuestionNotifier.swift` |
+| Native macOS UI | `Sources/MaieApp/MaieApp.swift`, `MainView.swift`, `ProjectDiscussionView.swift`, `ConnectionView.swift`, `MarkdownView.swift`, `Theme.swift` |
+| Discussion guidance skills | [Three reviewed skill bodies](../skills/README.md), compiled into Swift by `prototype/generate-guidance.py` |
+| Build, setup & checks | `prototype/build.sh`, `prototype/setup-hook.py`, `Tests/MaieCoreTests/MaieCoreTests.swift`, `prototype/BridgeChecks.py`, `prototype/SetupHookChecks.py`, `prototype/SkillChecks.py` |

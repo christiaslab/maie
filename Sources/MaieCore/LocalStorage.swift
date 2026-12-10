@@ -1,50 +1,67 @@
 import Foundation
 import Security
 
-enum MaieError: LocalizedError {
+public enum MaieError: LocalizedError {
     case message(String)
-    var errorDescription: String? { if case .message(let text) = self { return text }; return nil }
+    public var errorDescription: String? { if case .message(let text) = self { return text }; return nil }
 }
 
-struct LocalSizeLimitError: LocalizedError {
-    var errorDescription: String? { "Local data exceeds the supported size." }
+public struct LocalSizeLimitError: LocalizedError {
+    public init() {}
+    public var errorDescription: String? { "Local data exceeds the supported size." }
 }
 
-enum LocalStorage {
-    static let defaultReadLimit = 8_000_000
-    static var root: URL {
+public enum LocalStorage {
+    public static let defaultReadLimit = 8_000_000
+    public static var root: URL {
         if let path = ProcessInfo.processInfo.environment["MAIE_DATA_DIR"], path.hasPrefix("/") {
             return URL(fileURLWithPath: path, isDirectory: true)
         }
         return defaultRoot
     }
-    static var defaultRoot: URL {
+    public static var defaultRoot: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Maie", isDirectory: true)
     }
-    static func directory(_ url: URL) throws {
+    public static func directory(_ url: URL) throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
-                                               attributes: [.posixPermissions: 0o700])
+                                                attributes: [.posixPermissions: 0o700])
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
     }
-    static func write<T: Encodable>(_ value: T, to url: URL, limit: Int? = nil) throws {
+    public static func write<T: Encodable>(_ value: T, to url: URL, limit: Int? = nil) throws {
         let data = try JSONEncoder().encode(value)
         if let limit, data.count > limit { throw LocalSizeLimitError() }
         try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
-    static func read<T: Decodable>(_ type: T.Type, at url: URL, limit: Int = defaultReadLimit) throws -> T {
+    public static func read<T: Decodable>(_ type: T.Type, at url: URL, limit: Int = defaultReadLimit) throws -> T {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let data = try handle.read(upToCount: limit + 1) ?? Data()
         guard data.count <= limit else { throw MaieError.message("Local data exceeds the supported size.") }
         return try JSONDecoder().decode(type, from: data)
     }
+
+    /// Truncates a string to at most `maxBytes` UTF-8 bytes without splitting any Unicode scalar or grapheme cluster.
+    public static func truncateUTF8(_ text: String, maxBytes: Int, suffix: String = "…") -> String {
+        guard text.utf8.count > maxBytes else { return text }
+        guard maxBytes > 0 else { return "" }
+        var bytes = 0
+        var end = text.startIndex
+        for index in text.indices {
+            let next = text.index(after: index)
+            let charBytes = text[index..<next].utf8.count
+            if bytes + charBytes > maxBytes { break }
+            bytes += charBytes
+            end = next
+        }
+        return String(text[..<end]) + suffix
+    }
 }
 
-enum CredentialVault {
-    static let service = "local.maie.prototype.openai"
-    static func save(_ data: Data, account: String) throws {
+public enum CredentialVault {
+    public static let service = "local.maie.prototype.openai"
+    public static func save(_ data: Data, account: String) throws {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service, kSecAttrAccount as String: account]
         let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
@@ -57,7 +74,7 @@ enum CredentialVault {
             }
         } else if status != errSecSuccess { throw MaieError.message("Could not update macOS Keychain.") }
     }
-    static func read(account: String) throws -> Data? {
+    public static func read(account: String) throws -> Data? {
         var result: CFTypeRef?
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service, kSecAttrAccount as String: account,
@@ -67,7 +84,7 @@ enum CredentialVault {
         guard status == errSecSuccess else { throw MaieError.message("Could not read macOS Keychain.") }
         return result as? Data
     }
-    static func delete(account: String) throws {
+    public static func delete(account: String) throws {
         let status = SecItemDelete([kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service, kSecAttrAccount as String: account] as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {

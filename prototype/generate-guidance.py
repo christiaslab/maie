@@ -52,8 +52,8 @@ def generate(root, output):
     bodies = [(field, load_skill(Path(root) / "skills" / name / "SKILL.md", name))
               for name, field in SKILLS]
     source = "// Generated from skills/*/SKILL.md by generate-guidance.py. Do not edit.\n"
-    source += "enum DiscussionSkills {\n"
-    source += "".join(f"    static let {field} = {swift_string(body)}\n" for field, body in bodies)
+    source += "public enum DiscussionSkills {\n"
+    source += "".join(f"    public static let {field} = {swift_string(body)}\n" for field, body in bodies)
     source += "}\n"
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -72,7 +72,7 @@ def generate(root, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path,
-                        default=ROOT / "prototype" / ".build" / "DiscussionSkills.generated.swift")
+                        default=ROOT / "Sources" / "MaieCore" / "Generated" / "DiscussionSkills.generated.swift")
     args = parser.parse_args()
     try:
         generate(ROOT, args.output)

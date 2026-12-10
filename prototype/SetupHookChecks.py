@@ -103,6 +103,17 @@ class SetupChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             SETUP.configure(self.project, self.root / "missing")
 
+    def test_remove_hook_preserves_unrelated_settings(self):
+        other = {"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "other-helper"}]}
+        self.seed({"permissions": {"allow": ["Read"]}, "hooks": {"PreToolUse": [other]}})
+        self.configure()
+        self.assertTrue(SETUP.remove(self.project, apply=False))
+        self.assertTrue(SETUP.remove(self.project, apply=True))
+        updated = json.loads(self.settings.read_text())
+        self.assertEqual(updated["permissions"], {"allow": ["Read"]})
+        self.assertEqual(updated["hooks"]["PreToolUse"], [other])
+        self.assertFalse(SETUP.remove(self.project, apply=True))
+
 
 if __name__ == "__main__":
     unittest.main()

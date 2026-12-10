@@ -1,22 +1,14 @@
 import AppKit
+import MaieCore
 import SwiftUI
 
 /// Banner adapter that posts through osascript's `display notification`.
-/// UNUserNotificationCenter denies authorization to this ad-hoc signed bundle
-/// without a prompt (UNErrorDomain code 1), so the prototype goes through the
-/// script bridge instead: the banner plays the default sound, is listed under
-/// Script Editor in System Settings > Notifications, cannot be withdrawn and
-/// does not open Maie when clicked.
+/// Ad-hoc signed bundles cannot obtain UNUserNotificationCenter authorization
+/// without a developer certificate, so the local build uses osascript safely via argv.
 @MainActor final class SystemQuestionNotificationCenter: QuestionNotificationCenter {
-    func requestBannerAuthorization() {
-        // osascript needs no app authorization. The banner is listed under Script
-        // Editor in System Settings > Notifications, where the owner can silence it.
-    }
+    func requestBannerAuthorization() {}
 
     func post(identifier: String, title: String, body: String) {
-        // Title and body travel as argv and are read with `on run argv`. They are
-        // never interpolated into the script text: the body carries a session
-        // label, which is untrusted data.
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = [
@@ -31,10 +23,7 @@ import SwiftUI
         catch { NSLog("Maie: osascript banner for %@ failed to launch: %@", identifier, error.localizedDescription) }
     }
 
-    func remove(identifiers: [String]) {
-        // osascript banners cannot be withdrawn; Notification Center keeps them
-        // until the owner clears them.
-    }
+    func remove(identifiers: [String]) {}
 }
 
 final class ThinkingPanel: NSWindow {
@@ -48,15 +37,11 @@ final class ThinkingPanel: NSWindow {
         bar.showsBaselineSeparator = false
         toolbar = bar
         toolbarStyle = .unified
-
     }
 
     static let minimumFrameSize = NSSize(width: 400, height: 520)
     static let maximumFrameSize = NSSize(width: 1200, height: 1600)
 
-    /// Sets the frame limits. AppKit adds the toolbar height to minSize and
-    /// maxSize although the full-size content view already covers the toolbar,
-    /// so the measured excess is taken back off.
     func applySizeLimits() {
         minSize = Self.minimumFrameSize
         maxSize = Self.maximumFrameSize
@@ -66,20 +51,16 @@ final class ThinkingPanel: NSWindow {
         maxSize.height = Self.maximumFrameSize.height - toolbarExcess
     }
 
-    // NSHostingView rewrites the window's content min/max size from the SwiftUI
-    // layout on every constraint pass, whatever its sizingOptions, which would
-    // replace the limits above. The panel keeps the limits from applySizeLimits.
     override var contentMinSize: NSSize { get { super.contentMinSize } set {} }
     override var contentMaxSize: NSSize { get { super.contentMaxSize } set {} }
-
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 }
 
-@MainActor final class PrototypeDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate {
+@MainActor final class MaieAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate {
     private let connection = OpenAIConnection()
     private lazy var store = SessionStore(connection: connection)
-    private lazy var projects = ProjectStore(connection: connection)
+    private lazy var projects = ProjectStore(connection: connection, preferences: .standard)
     private let notifier = QuestionNotifier(center: SystemQuestionNotificationCenter())
     private var panel: ThinkingPanel!
     private var statusItem: NSStatusItem!
@@ -109,8 +90,8 @@ final class ThinkingPanel: NSWindow {
         panel.hasShadow = true
         panel.delegate = self
 
-        let view = PrototypeView(store: store, projects: projects, connection: connection,
-                                 resize: { [weak self] expanded in self?.resize(expanded: expanded) })
+        let view = MainView(store: store, projects: projects, connection: connection,
+                            resize: { [weak self] expanded in self?.resize(expanded: expanded) })
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .ignoresSafeArea(.container, edges: .top)
 
@@ -118,6 +99,10 @@ final class ThinkingPanel: NSWindow {
         hosting.sizingOptions = []
         panel.contentView = hosting
         panel.applySizeLimits()
+        store.projectDecisionsProvider = { [weak self] folder in
+            guard let self, let project = self.projects.projectMatching(folder: folder) else { return [] }
+            return self.projects.includedDecisions(for: project)
+        }
         store.onPendingQuestionsChange = { [weak self] in
             self?.updatePendingIndicator()
             self?.reconcileNotifications()
@@ -140,9 +125,10 @@ final class ThinkingPanel: NSWindow {
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(item("Show Maie", #selector(show), "0"))
+        appMenu.addItem(item("New Chat", #selector(newChat), "n"))
+        appMenu.addItem(item("Discuss", #selector(focusDiscussion), "j"))
         appMenu.addItem(item("Close Window", #selector(closeWindow), "w"))
         appMenu.addItem(item("Minimize", #selector(minimizeWindow), "m"))
-        appMenu.addItem(item("Discuss", #selector(focusDiscussion), "j"))
         appMenu.addItem(.separator())
         appMenu.addItem(item("Quit Maie", #selector(quit), "q"))
         appItem.submenu = appMenu
@@ -173,15 +159,12 @@ final class ThinkingPanel: NSWindow {
 
     private func updatePendingIndicator() {
         let count = store.pendingQuestions.count
-        let label = count == 0 ? "Waiting for Claude" : "\(count) pending question set\(count == 1 ? "" : "s")"
+        let label = count == 0 ? "Ready" : "\(count) pending question set\(count == 1 ? "" : "s")"
         statusItem.button?.title = count == 0 ? "" : " •"
         statusItem.button?.toolTip = "Maie · " + label
         statusItem.button?.setAccessibilityLabel("Maie · " + label)
     }
 
-    /// One banner per new live set, none while Maie is active and showing (the
-    /// in-app notice covers that). A set that stops being pending is forgotten;
-    /// its osascript banner stays in Notification Center.
     private func reconcileNotifications() {
         let showing = NSApp.isActive && panel != nil && panel.isVisible
         notifier.reconcile(store.pendingQuestions, windowVisible: showing)
@@ -190,7 +173,7 @@ final class ThinkingPanel: NSWindow {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let pending = store.pendingQuestions
-        let summary = NSMenuItem(title: pending.isEmpty ? "Waiting for Claude" : "\(pending.count) pending question set\(pending.count == 1 ? "" : "s")",
+        let summary = NSMenuItem(title: pending.isEmpty ? "No pending Claude questions" : "\(pending.count) pending question set\(pending.count == 1 ? "" : "s")",
                                  action: nil, keyEquivalent: "")
         menu.addItem(summary)
         for target in pending {
@@ -205,8 +188,12 @@ final class ThinkingPanel: NSWindow {
     }
 
     @objc private func openPendingQuestion(_ sender: NSMenuItem) {
-        guard let target = sender.representedObject as? QuestionNotice,
-              store.showPendingQuestion(target) else { updatePendingIndicator(); return }
+        guard let target = sender.representedObject as? QuestionNotice else { updatePendingIndicator(); return }
+        if let cwd = store.sessions.first(where: { $0.id == target.sessionID })?.cwd,
+           let matched = projects.projectMatching(folder: cwd) {
+            projects.select(matched.id)
+        }
+        guard store.showPendingQuestion(target) else { updatePendingIndicator(); return }
         show()
     }
 
@@ -227,6 +214,9 @@ final class ThinkingPanel: NSWindow {
     @objc private func minimizeWindow() { panel.performMiniaturize(nil) }
 
     private func hide() { panel.orderOut(nil) }
+    @objc private func newChat() {
+        NotificationCenter.default.post(name: .maieNewChat, object: nil)
+    }
     @objc private func focusDiscussion() {
         guard store.activeRequest != nil || store.showsProjectDiscussion else { return }
         show()
@@ -234,10 +224,18 @@ final class ThinkingPanel: NSWindow {
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        menuItem.action != #selector(focusDiscussion) || store.activeRequest != nil || store.showsProjectDiscussion
+        if menuItem.action == #selector(newChat) {
+            return store.showsProjectDiscussion && projects.discussion.hasContent
+        }
+        return menuItem.action != #selector(focusDiscussion) || store.activeRequest != nil || store.showsProjectDiscussion
     }
 
     @objc private func quit() { NSApp.terminate(nil) }
+
+    func applicationWillResignActive(_ notification: Notification) {
+        store.flushPendingSave()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         projects.stopResponse()
         store.stop()
@@ -250,12 +248,10 @@ final class ThinkingPanel: NSWindow {
         var frame = panel.frame
         let height: CGFloat
         if expanded {
-            // Grow a compact window for discussion; never shrink a size the person chose.
             let target = min(780.0, bounds.height - 24)
             guard frame.height < target else { discussionGrowth = nil; return }
             discussionGrowth = (frame.height, target); height = target
         } else {
-            // Undo only Maie's own growth, and only if the window was not resized since.
             guard let growth = discussionGrowth, abs(frame.height - growth.to) < 1 else { discussionGrowth = nil; return }
             discussionGrowth = nil; height = growth.from
         }
@@ -276,7 +272,12 @@ final class ThinkingPanel: NSWindow {
         panel.setFrame(frame, display: true)
     }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool { hide(); return false }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        store.flushPendingSave()
+        hide()
+        return false
+    }
+
     func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame newFrame: NSRect) -> NSRect {
         WindowZoom.standardFrame(proposed: newFrame, maxSize: window.maxSize)
     }
@@ -287,10 +288,10 @@ final class ThinkingPanel: NSWindow {
 }
 
 @main
-struct PrototypeApp {
+struct MaieApp {
     @MainActor static func main() {
         let app = NSApplication.shared
-        let delegate = PrototypeDelegate()
+        let delegate = MaieAppDelegate()
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
     }

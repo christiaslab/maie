@@ -1,4 +1,4 @@
-"""Install one project-local Maie hook without changing unrelated settings."""
+"""Install or remove one project-local Maie hook without changing unrelated settings."""
 import argparse
 import copy
 import json
@@ -11,13 +11,10 @@ HELPER = Path(__file__).resolve().parent / ".build" / "maie-hook"
 MAX_SETTINGS_BYTES = 1_000_000
 
 
-def configure(project, helper=HELPER, apply=False):
+def _read_settings(project):
     project = Path(project).expanduser().resolve()
-    helper = Path(helper).resolve()
     if not project.is_dir():
         raise ValueError("The target project must be an existing directory.")
-    if not helper.is_file() or not os.access(helper, os.X_OK):
-        raise ValueError("Build Maie first; the executable hook helper is missing.")
     folder = project / ".claude"
     settings = folder / "settings.local.json"
     if folder.is_symlink() or settings.is_symlink():
@@ -33,6 +30,38 @@ def configure(project, helper=HELPER, apply=False):
     data = {} if original is None else json.loads(original)
     if not isinstance(data, dict):
         raise ValueError("Claude settings must contain a JSON object.")
+    return project, folder, settings, original, data
+
+
+def _write_settings(folder, settings, original, data):
+    if len((json.dumps(data, indent=2, ensure_ascii=True) + "\n").encode()) > MAX_SETTINGS_BYTES:
+        raise ValueError("The updated settings would exceed the setup size limit.")
+    folder.mkdir(mode=0o700, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder,
+                                         prefix=".maie-settings-", delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(data, handle, indent=2, ensure_ascii=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        if folder.is_symlink() or settings.is_symlink():
+            raise ValueError("Claude settings changed during setup; retry after reviewing them.")
+        current = settings.read_bytes() if settings.exists() else None
+        if current != original:
+            raise ValueError("Claude settings changed during setup; retry after reviewing them.")
+        temporary.replace(settings)
+    finally:
+        if temporary is not None and temporary.exists():
+            temporary.unlink()
+
+
+def configure(project, helper=HELPER, apply=False):
+    helper = Path(helper).resolve()
+    if not helper.is_file() or not os.access(helper, os.X_OK):
+        raise ValueError("Build Maie first; the executable hook helper is missing.")
+    _, folder, settings, original, data = _read_settings(project)
     before = copy.deepcopy(data)
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
@@ -76,38 +105,83 @@ def configure(project, helper=HELPER, apply=False):
     if len((json.dumps(data, indent=2, ensure_ascii=True) + "\n").encode()) > MAX_SETTINGS_BYTES:
         raise ValueError("The updated settings would exceed the setup size limit.")
     if apply:
-        folder.mkdir(mode=0o700, exist_ok=True)
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder,
-                                             prefix=".maie-settings-", delete=False) as handle:
-                temporary = Path(handle.name)
-                json.dump(data, handle, indent=2, ensure_ascii=True)
-                handle.write("\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            if folder.is_symlink() or settings.is_symlink():
-                raise ValueError("Claude settings changed during setup; retry after reviewing them.")
-            current = settings.read_bytes() if settings.exists() else None
-            if current != original:
-                raise ValueError("Claude settings changed during setup; retry after reviewing them.")
-            temporary.replace(settings)
-        finally:
-            if temporary is not None and temporary.exists():
-                temporary.unlink()
+        _write_settings(folder, settings, original, data)
+    return True
+
+
+def remove(project, apply=False):
+    """Remove Maie AskUserQuestion hooks while preserving all unrelated settings."""
+    _, folder, settings, original, data = _read_settings(project)
+    if original is None:
+        return False
+    before = copy.deepcopy(data)
+    hooks = data.get("hooks")
+    if hooks is None:
+        return False
+    if not isinstance(hooks, dict):
+        raise ValueError("The hooks setting must be an object.")
+    handlers = hooks.get("PreToolUse")
+    if handlers is None:
+        return False
+    if not isinstance(handlers, list):
+        raise ValueError("PreToolUse must be a list.")
+    kept_handlers = []
+    for handler in handlers:
+        if not isinstance(handler, dict) or not isinstance(handler.get("hooks", []), list):
+            raise ValueError("Unexpected hook structure; settings were not changed.")
+        kept_hooks = []
+        for hook in handler.get("hooks", []):
+            if not isinstance(hook, dict):
+                raise ValueError("Unexpected hook structure; settings were not changed.")
+            candidate = hook.get("command", "")
+            if not isinstance(candidate, str):
+                raise ValueError("Unexpected hook command; settings were not changed.")
+            try:
+                words = shlex.split(candidate)
+            except ValueError:
+                words = []
+            if words and Path(words[0]).name == "maie-hook":
+                continue
+            kept_hooks.append(hook)
+        if kept_hooks:
+            updated_handler = dict(handler)
+            updated_handler["hooks"] = kept_hooks
+            kept_handlers.append(updated_handler)
+    if kept_handlers:
+        hooks["PreToolUse"] = kept_handlers
+    else:
+        hooks.pop("PreToolUse", None)
+    if not hooks:
+        data.pop("hooks", None)
+    if data == before:
+        return False
+    if apply:
+        _write_settings(folder, settings, original, data)
     return True
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True, type=Path, help="The Claude Code project directory")
+    parser.add_argument("--helper", type=Path, default=HELPER, help="Path to the maie-hook executable")
+    parser.add_argument("--remove", action="store_true", help="Remove the Maie hook instead of installing it")
     parser.add_argument("--apply", action="store_true", help="Write settings; otherwise preview only")
     args = parser.parse_args()
     try:
-        changed = configure(args.project, apply=args.apply)
+        if args.remove:
+            changed = remove(args.project, apply=args.apply)
+        else:
+            changed = configure(args.project, helper=args.helper, apply=args.apply)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Setup stopped: {error}\n")
-    if not changed:
+    if args.remove:
+        if not changed:
+            print("No Maie hook is configured in this project.")
+        elif args.apply:
+            print("Maie hook removed. Start a fresh local Claude Code session.")
+        else:
+            print("Would remove the Maie AskUserQuestion hook while preserving unrelated settings. Add --apply to write.")
+    elif not changed:
         print("This Maie hook is already configured.")
     elif args.apply:
         print("Maie hook installed. Keep Maie open and start a fresh local Claude Code session.")

@@ -1,0 +1,757 @@
+import Foundation
+import Security
+import MaieCore
+
+private final class MockHookHandle: HookConnectionHandle {
+    var decisions: [HookDecision] = []
+    var closed = false
+    func send(_ decision: HookDecision) throws { decisions.append(decision) }
+    func close() { closed = true }
+}
+
+@MainActor private final class RecordingNotificationCenter: QuestionNotificationCenter {
+    var authorizations = 0
+    var posted: [(identifier: String, title: String, body: String)] = []
+    var removed: [[String]] = []
+    func requestBannerAuthorization() { authorizations += 1 }
+    func post(identifier: String, title: String, body: String) { posted.append((identifier, title, body)) }
+    func remove(identifiers: [String]) { removed.append(identifiers) }
+}
+
+@MainActor private final class RefreshFixture {
+    var credentials: [String: Data] = [:]
+    var pending: [CheckedContinuation<Data, Error>] = []
+    var refreshCount = 0
+    var modelCount = 0
+    var services: ConnectionServices {
+        ConnectionServices(request: { request in
+            switch request.url!.path {
+            case "/api/accounts/oauth/token":
+                self.refreshCount += 1
+                return try await withCheckedThrowingContinuation { self.pending.append($0) }
+            case "/api/accounts/oauth/revoke": return Data()
+            case "/v1/models":
+                self.modelCount += 1
+                return Data(#"{"models":[{"visibility":"list","slug":"test-model","display_name":"Test"}]}"#.utf8)
+            default: preconditionFailure("Unexpected request in offline refresh check: \(request.url!.path)")
+            }
+        }, readCredential: { self.credentials[$0] }, saveCredential: { self.credentials[$1] = $0 },
+           deleteCredential: { self.credentials.removeValue(forKey: $0) })
+    }
+    func release() {
+        pending.removeFirst().resume(returning: Data(#"{"access_token":"synthetic-new","refresh_token":"synthetic-replacement","scope":"resource.invoke chatgpt.tokens.use.direct","token_type":"bearer","expires_in":3600}"#.utf8))
+    }
+    func waitForRefreshes(_ count: Int) async {
+        for _ in 0..<10_000 {
+            if refreshCount >= count { return }
+            await Task.yield()
+        }
+        preconditionFailure("Synthetic refresh did not start")
+    }
+}
+
+private func check(_ condition: Bool, _ message: String = "Check failed", file: StaticString = #filePath, line: UInt = #line) {
+    precondition(condition, "\(message) (\(file):\(line))")
+}
+
+private func expectThrows(_ message: String, _ body: () throws -> Void) {
+    do {
+        try body()
+        preconditionFailure("Expected throw: \(message)")
+    } catch {}
+}
+
+private func shortTempDir(_ prefix: String) throws -> URL {
+    let shortID = String(UUID().uuidString.prefix(8))
+    let url = URL(fileURLWithPath: "/tmp/\(prefix)-\(shortID)", isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+@main struct MaieChecks {
+    @MainActor static func main() async throws {
+        checkMarkdownBlocksAndInertLinks()
+        checkUTF8SafeTruncation()
+        checkWindowZoom()
+        checkQuestionNotifier()
+        try checkMultiProviderWiresAndStreams()
+        try checkCompiledSkillsMatchSource()
+        try await checkProjectMultipleDecisionsPersistenceAndScopeReview()
+        try await checkSessionDebouncedPersistenceAndStreaming()
+        try await checkQuestionSetsSessionLabelsOptionRetentionAndBoundedHistory()
+        try await checkUnifiedWorkspaceAndProjectDecisionsInClaude()
+        try await checkRefreshLifecycle()
+        try checkIdentityClaimsAndRSAKeyConversion()
+        try await checkOAuthCallbackCancellation()
+        try await checkUnixSocketBridgeEndToEnd()
+        print("All MaieChecks passed.")
+    }
+
+    static func checkMarkdownBlocksAndInertLinks() {
+        let styled = DiscussionGuidance.displayText("**Bold** and `code`\n\n[Link](https://example.invalid)")
+        check(String(styled.characters) == "Bold and code\n\nLink")
+        check(styled.runs.allSatisfy { $0.link == nil }, "Model links must remain inert")
+        check(styled.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+
+        let literal = "<script>alert(1)</script> $(literal)"
+        check(String(DiscussionGuidance.displayText(literal).characters) == literal)
+
+        let doc = """
+        # Overview
+
+        First paragraph with [a link](https://example.invalid).
+
+        - Alpha item
+        - Beta item
+
+        1. First step
+        2. Second step
+
+        > Quoted reasoning
+
+        ```swift
+        let x = 1
+        ```
+        """
+        let blocks = DiscussionGuidance.blocks(doc)
+        check(blocks == [
+            .heading(level: 1, text: "Overview"),
+            .paragraph("First paragraph with [a link](https://example.invalid)."),
+            .bulletList(["Alpha item", "Beta item"]),
+            .numberedList([.init(number: 1, text: "First step"), .init(number: 2, text: "Second step")]),
+            .blockquote("Quoted reasoning"),
+            .codeBlock(language: "swift", code: "let x = 1")
+        ])
+
+        let streaming = "```python\nprint(1)"
+        check(DiscussionGuidance.blocks(streaming) == [.codeBlock(language: "python", code: "print(1)")])
+        print("PASS: Markdown blocks and inert links")
+    }
+
+    static func checkUTF8SafeTruncation() {
+        let greek = String(repeating: "\u{0391}\u{03B2}", count: 50) + "\u{1FAE7}"
+        let truncated = LocalStorage.truncateUTF8(greek, maxBytes: 15, suffix: "...")
+        check(!truncated.contains("\u{FFFD}"), "Must never split a UTF-8 scalar")
+        check(truncated.hasSuffix("..."))
+        let prefixBytes = String(truncated.dropLast(3)).utf8.count
+        check(prefixBytes <= 15)
+        check(LocalStorage.truncateUTF8("short", maxBytes: 15) == "short")
+        print("PASS: UTF-8 safe truncation")
+    }
+
+    static func checkWindowZoom() {
+        let maxSize = NSSize(width: 1200, height: 1600)
+        let wide = NSRect(x: 0, y: 40, width: 3000, height: 1600)
+        let zoomed = WindowZoom.standardFrame(proposed: wide, maxSize: maxSize)
+        check(zoomed.width <= 1200 && zoomed.height <= 1600)
+        check(zoomed.minX == wide.minX && zoomed.maxY == wide.maxY)
+        let small = NSRect(x: 100, y: 80, width: 900, height: 1000)
+        check(WindowZoom.standardFrame(proposed: small, maxSize: maxSize) == small)
+        print("PASS: Window zoom")
+    }
+
+    @MainActor static func checkQuestionNotifier() {
+        let center = RecordingNotificationCenter()
+        let notifier = QuestionNotifier(center: center)
+        notifier.requestAuthorization()
+        check(center.authorizations == 1)
+        let a = QuestionNotice(id: UUID(), sessionID: "session-a", title: "alpha-project", count: 1)
+        let b = QuestionNotice(id: UUID(), sessionID: "session-b", title: "beta-project", count: 3)
+        notifier.reconcile([a], windowVisible: false)
+        check(center.posted.count == 1 && center.posted[0].body == "alpha-project: 1 question waiting")
+        notifier.reconcile([a], windowVisible: false)
+        check(center.posted.count == 1)
+        notifier.reconcile([a, b], windowVisible: false)
+        check(center.posted.count == 2 && center.posted[1].body == "beta-project: 3 questions waiting")
+        notifier.reconcile([b], windowVisible: false)
+        check(center.removed == [[a.id.uuidString]])
+        notifier.reconcile([], windowVisible: false)
+        check(center.removed == [[a.id.uuidString], [b.id.uuidString]] && notifier.notified.isEmpty)
+        let c = QuestionNotice(id: UUID(), sessionID: "session-c", title: "gamma-project", count: 2)
+        notifier.reconcile([c], windowVisible: true)
+        check(center.posted.count == 2)
+        notifier.reconcile([c], windowVisible: false)
+        check(center.posted.count == 2)
+        print("PASS: Question notifier")
+    }
+
+    static func checkMultiProviderWiresAndStreams() throws {
+        check(BillingRoute.chatGPTPlan.usageURL?.host == "chatgpt.com")
+        check(BillingRoute.openAIAPI.usageURL?.host == "platform.openai.com")
+        check(BillingRoute.anthropicAPI.usageURL?.host == "console.anthropic.com")
+        check(BillingRoute.openAICompatible.usageURL == nil)
+
+        var openAIStream = ResponseStream()
+        let d1 = try openAIStream.consume(#"{"type":"response.output_text.delta","delta":"Hello"}"#)
+        check(d1 == "Hello")
+        expectThrows("Partial OpenAI stream must fail") { _ = try openAIStream.result() }
+        try openAIStream.consume(#"{"type":"response.completed","response":{"status":"completed"}}"#)
+        check(try openAIStream.result() == "Hello")
+        try openAIStream.consume(#"{"type":"response.failed"}"#)
+        expectThrows("Failed OpenAI stream must fail") { _ = try openAIStream.result() }
+
+        let model = ModelChoice(id: "claude-sonnet-4-6", name: "Claude Sonnet")
+        let anthropicBody = try AnthropicWire.messageBody(
+            model: model,
+            input: [
+                ["role": "user", "content": "Context"],
+                ["role": "user", "content": [
+                    ["type": "input_text", "text": "Look at this"],
+                    ["type": "input_image", "image_url": "data:image/jpeg;base64,AAAA"]
+                ]]
+            ],
+            instructions: "Be helpful.",
+            structuredDraft: true
+        )
+        let messages = anthropicBody["messages"] as? [[String: Any]]
+        check(messages?.count == 1, "Consecutive user inputs must merge for Anthropic")
+        let blocks = messages?[0]["content"] as? [[String: Any]]
+        check(blocks?.count == 3 && blocks?[2]["type"] as? String == "image")
+        check(anthropicBody["stream"] as? Bool == true)
+
+        var anthropicStream = AnthropicResponseStream()
+        check(try anthropicStream.consume(#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi "}}"#) == "Hi ")
+        check(try anthropicStream.consume(#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"there"}}"#) == "there")
+        expectThrows("Incomplete Anthropic stream must fail") { _ = try anthropicStream.result() }
+        try anthropicStream.consume(#"{"type":"message_stop"}"#)
+        check(try anthropicStream.result() == "Hi there")
+
+        _ = try OpenAICompatibleWire.validatedBaseURL("http://localhost:11434/v1")
+        _ = try OpenAICompatibleWire.validatedBaseURL("http://127.0.0.1:1234/v1")
+        _ = try OpenAICompatibleWire.validatedBaseURL("https://inference.example.com/v1")
+        expectThrows("Plain HTTP to remote hosts must be rejected") {
+            _ = try OpenAICompatibleWire.validatedBaseURL("http://remote.example.com/v1")
+        }
+
+        var compatStream = OpenAICompatibleStream()
+        check(try compatStream.consume(#"{"choices":[{"delta":{"content":"Local "},"finish_reason":null}]}"#) == "Local ")
+        check(try compatStream.consume(#"{"choices":[{"delta":{"content":"model"},"finish_reason":"stop"}]}"#) == "model")
+        try compatStream.consume("[DONE]")
+        check(try compatStream.result() == "Local model")
+
+        check(OpenAIWire.httpErrorMessage(statusCode: 401, route: .chatGPTPlan).contains("sign-in expired"))
+        check(OpenAIWire.httpErrorMessage(statusCode: 401, route: .anthropicAPI).contains("Anthropic"))
+        check(OpenAIWire.httpErrorMessage(statusCode: 401, route: .openAIAPI).contains("No billing fallback"))
+        print("PASS: Multi-provider wires and SSE streams")
+    }
+
+    static func checkCompiledSkillsMatchSource() throws {
+        let skillRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("skills")
+        for (name, compiled) in [("wait-what", DiscussionGuidance.explain),
+                                 ("teach", DiscussionGuidance.teach),
+                                 ("refine", DiscussionGuidance.refine)] {
+            let file = skillRoot.appendingPathComponent(name).appendingPathComponent("SKILL.md")
+            let text = try String(contentsOf: file, encoding: .utf8)
+            let body = text.components(separatedBy: "\n---\n").dropFirst().joined(separator: "\n---\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            check(compiled == body, "Compiled \(name) skill must match SKILL.md exactly")
+        }
+        print("PASS: Compiled skills match SKILL.md")
+    }
+
+    @MainActor static func checkProjectMultipleDecisionsPersistenceAndScopeReview() async throws {
+        let root = try shortTempDir("maie-proj")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("one/Repo")
+        let otherFolder = root.appendingPathComponent("two/Repo")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: otherFolder, withIntermediateDirectories: true)
+        let alias = root.appendingPathComponent("Repo alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: folder)
+        let history = root.appendingPathComponent("data/projects.json")
+
+        let connection = OpenAIConnection(loadSaved: false, preferences: nil)
+        connection.route = .openAIAPI
+        let model = ModelChoice(id: "synthetic-model", name: "Synthetic")
+        connection.models = [model]
+        connection.selectedModel = model.id
+
+        var sends = 0
+        var shouldFail = true
+        var observedStreaming = ""
+        let store = ProjectStore(connection: connection, file: history, respond: { _, onDelta in
+            sends += 1
+            onDelta("Partial ")
+            observedStreaming = "Partial "
+            if shouldFail { throw MaieError.message("Synthetic provider failure.") }
+            onDelta("assessment.")
+            return "Partial assessment."
+        })
+        func settle() async {
+            for _ in 0..<200 where store.isThinking { await Task.yield() }
+            check(!store.isThinking)
+        }
+
+        store.open(folder)
+        let projectID = store.project!.id
+        store.open(alias)
+        check(store.project?.id == projectID && store.projects.count == 1)
+
+        store.setComposer("Does the evidence support this?")
+        store.pasteCheckpoint("Synthetic agent checkpoint.")
+        let pixel = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMwjFkEAAHxATC1Jgy/AAAAAElFTkSuQmCC")!
+        store.pasteScreenshot(Data([1, 2, 3]))
+        check(store.discussion.screenshot == nil && !store.error.isEmpty)
+        store.pasteScreenshot(pixel)
+        check(store.discussion.screenshot != nil)
+        store.requestSend()
+        check(store.previewNeedsConfirmation && sends == 0)
+
+        connection.route = .chatGPTPlan
+        store.sendPreview()
+        check(sends == 0 && !store.error.isEmpty)
+
+        connection.route = .openAIAPI
+        store.requestSend()
+        store.sendPreview()
+        await settle()
+        check(sends == 1 && observedStreaming == "Partial " && store.streamingReply.isEmpty && store.discussion.screenshot != nil)
+
+        shouldFail = false
+        store.requestSend()
+        check(store.previewNeedsConfirmation, "Screenshot always requires review")
+        store.sendPreview()
+        await settle()
+        check(sends == 2 && store.discussion.messages.count == 2 && store.discussion.screenshot == nil)
+
+        // Approved plain-text follow-up sends directly without popover
+        store.setComposer("Follow up question")
+        store.requestSend()
+        check(store.preview == nil, "Approved text follow-up sends directly")
+        await settle()
+        check(sends == 3 && store.discussion.messages.count == 4)
+
+        // New checkpoint forces review again
+        store.setComposer("Review new checkpoint")
+        store.pasteCheckpoint("New checkpoint text")
+        store.requestSend()
+        check(store.preview != nil && store.previewNeedsConfirmation)
+        store.preview = nil
+        store.removeCheckpoint()
+
+        // Multiple decisions CRUD + inclusion toggles
+        check(store.saveDecision(title: "Storage", text: "Keep drafts on disk.", for: projectID))
+        check(store.saveDecision(title: "IPC", text: "Use Unix domain sockets.", for: projectID))
+        check(store.project?.decisions.count == 2)
+        store.setComposer("Check decisions")
+        store.requestSend()
+        check(store.previewNeedsConfirmation && store.preview?.decisions.count == 2)
+        store.preview = nil
+
+        let firstDecisionID = store.project!.decisions[0].id
+        store.setDecisionIncluded(firstDecisionID, included: false)
+        store.prepare()
+        check(store.preview?.decisions.count == 1 && store.preview?.decisions.first?.title == "IPC")
+        store.preview = nil
+
+        let serialized = try String(contentsOf: history, encoding: .utf8)
+        check(serialized.contains("Keep drafts on disk.") && serialized.contains("Follow up question"))
+        check(!serialized.contains("data:image/jpeg"))
+
+        let restored = ProjectStore(connection: connection, file: history, respond: { _, _ in
+            preconditionFailure("Restoring must not send")
+        })
+        restored.open(folder)
+        check(restored.project?.decisions.count == 2 && restored.discussion.messages.count == 4)
+
+        check(restored.removeDecision(firstDecisionID, for: projectID))
+        check(restored.project?.decisions.count == 1)
+        restored.open(otherFolder)
+        check(restored.projects.count == 2)
+        check(restored.removeProject(projectID) && restored.projects.count == 1)
+
+        // Legacy single-decision JSON migration
+        let legacyJSON = """
+        [{"id":"\(UUID().uuidString)","folder":"\(folder.path)","decision":{"text":"Legacy decision","savedAt":0}}]
+        """
+        let legacyFile = root.appendingPathComponent("legacy-projects.json")
+        try legacyJSON.write(to: legacyFile, atomically: true, encoding: .utf8)
+        let legacyStore = ProjectStore(connection: connection, file: legacyFile)
+        check(legacyStore.projects.first?.decisions.count == 1)
+        check(legacyStore.projects.first?.decisions.first?.text == "Legacy decision")
+
+        // Standalone named project (no disk folder required)
+        check(restored.createProject(named: "PAES"))
+        check(restored.project?.name == "PAES" && restored.project?.folder == nil)
+        let reloadedNamed = ProjectStore(connection: connection, file: history)
+        check(reloadedNamed.projects.contains { $0.name == "PAES" && $0.folder == nil })
+        print("PASS: Projects multiple decisions, named projects, persistence, deletion, legacy migration, and scope review")
+    }
+
+    @MainActor static func checkSessionDebouncedPersistenceAndStreaming() async throws {
+        let root = try shortTempDir("maie-sess")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let historyURL = root.appendingPathComponent("sessions.json")
+        let connection = OpenAIConnection(loadSaved: false)
+        connection.route = .openAIAPI
+        connection.models = [ModelChoice(id: "test-model", name: "Test")]
+        connection.selectedModel = "test-model"
+
+        var sawStreamDuringFlight = ""
+        var storeRef: SessionStore?
+        let store = SessionStore(
+            connection: connection,
+            historyURL: historyURL,
+            persistDebounceMilliseconds: 250,
+            modelResponder: { preview, onDelta in
+                onDelta("Live ")
+                sawStreamDuringFlight = storeRef?.streamingReplies[preview.requestID] ?? ""
+                onDelta("reply.")
+                return "Live reply."
+            }
+        )
+        storeRef = store
+
+        let handle = MockHookHandle()
+        let payload: [String: Any] = [
+            "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+            "session_id": "s1", "tool_use_id": "t1", "cwd": "/tmp/alpha",
+            "tool_input": ["questions": [["question": "Pick one?", "multiSelect": false,
+                "options": [["label": "A", "description": "One"], ["label": "B", "description": "Two"]]]]]
+        ]
+        let env = HookEnvelope(id: UUID(), runID: store.runID, pid: getpid(), created: Date(), timeout: 60,
+                               payload: try JSONSerialization.data(withJSONObject: payload))
+        try store.ingest(env, handle: handle)
+        let writesAfterIngest = store.persistWriteCount
+
+        for i in 1...15 { store.setDraft("Typing \(i)") }
+        check(store.persistWriteCount == writesAfterIngest, "Rapid typing must be debounced")
+        store.flushPendingSave()
+        check(store.persistWriteCount == writesAfterIngest + 1, "Flush writes once for all coalesced edits")
+
+        store.setComposer("Explain A")
+        store.requestModel(.discuss)
+        check(store.previewNeedsConfirmation)
+        store.sendPreview()
+        for _ in 0..<200 where !store.busySessionIDs.isEmpty { await Task.yield() }
+        check(sawStreamDuringFlight == "Live " && store.streamingReplies.isEmpty)
+        check(store.activeSession?.discussionMessages.last?.text == "Live reply.")
+        print("PASS: Session debounced persistence and live streaming")
+    }
+
+    @MainActor static func checkQuestionSetsSessionLabelsOptionRetentionAndBoundedHistory() async throws {
+        let root = try shortTempDir("maie-qset")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let connection = OpenAIConnection(loadSaved: false)
+        connection.route = .openAIAPI
+        connection.models = [ModelChoice(id: "gpt-6.1-sol", name: "GPT-6.1 Sol")]
+        connection.selectedModel = "gpt-6.1-sol"
+
+        let historyURL = root.appendingPathComponent("sessions.json")
+        let store = SessionStore(connection: connection, historyURL: historyURL, persistDebounceMilliseconds: 0,
+                                 modelResponder: { _, _ in preconditionFailure("Must not call model") })
+
+        func makeEnv(_ session: String, _ tool: String, cwd: String = "/tmp/alpha", count: Int = 4) throws -> HookEnvelope {
+            let questions: [[String: Any]] = (0..<count).map { i in
+                ["question": "Q\(i + 1)?", "multiSelect": i == 1,
+                 "options": [["label": "First", "description": "One"], ["label": "Second", "description": "Two"]]]
+            }
+            let payload: [String: Any] = ["hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+                "session_id": session, "tool_use_id": tool, "cwd": cwd, "tool_input": ["questions": questions]]
+            return HookEnvelope(id: UUID(), runID: store.runID, pid: getpid(), created: Date(), timeout: 1_800,
+                                payload: try JSONSerialization.data(withJSONObject: payload))
+        }
+
+        let h1 = MockHookHandle(), h2 = MockHookHandle()
+        let e1 = try makeEnv("s-alpha-1", "t1", cwd: "/tmp/alpha", count: 4)
+        let e2 = try makeEnv("s-alpha-2", "t2", cwd: "/tmp/alpha", count: 1)
+        try store.ingest(e1, handle: h1)
+        try store.ingest(e2, handle: h2)
+
+        check(store.questionNotice?.title == "alpha · Session 2")
+        check(store.pendingQuestions.map(\.title) == ["alpha · Session 1", "alpha · Session 2"])
+
+        let exact = "  \u{0394}\u{03BF}\u{03BA}\u{03B9}\u{03BC}\u{03AE}\n\"quotes\""
+        store.setDraft(exact)
+        store.choose(store.activeRequest!.options[0])
+        check(store.activeRequest?.draft == "First" && store.activeRequest?.canRestoreDraft == true)
+        store.restoreRetainedDraft()
+        check(store.activeRequest?.draft == exact)
+
+        store.moveQuestion(1)
+        store.choose(store.activeRequest!.options[0])
+        store.choose(store.activeRequest!.options[1])
+        check(store.activeRequest?.draft == "First, Second")
+        store.moveQuestion(1); store.setDraft("Third")
+        store.moveQuestion(1); store.setDraft("Fourth")
+        check(store.allAnswersReady && !store.canSubmit)
+        store.beginAnswerReview()
+        check(store.canSubmit)
+        store.submit()
+        check(h1.decisions.count == 1 && h1.decisions[0].answers?.count == 4 && h1.decisions[0].answers?["Q1?"] == exact)
+        store.handleReceipt(HookReceipt(id: e1.id, submitted: true))
+        check(store.activeGroup.allSatisfy { $0.status == .submitted })
+
+        store.handleDisconnect(e2.id)
+        check(store.pendingQuestions.isEmpty)
+
+        let previous = try Data(contentsOf: historyURL)
+        store.selectSession("s-alpha-2")
+        store.setDraft(String(repeating: "x", count: LocalStorage.defaultReadLimit + 1))
+        check(store.error.contains("Recent edits are not saved"))
+        check(try Data(contentsOf: historyURL) == previous)
+        store.setDraft("Recovered")
+        check(store.error.isEmpty)
+        print("PASS: Question sets, session labels, option retention, and bounded history")
+    }
+
+    @MainActor static func checkUnifiedWorkspaceAndProjectDecisionsInClaude() async throws {
+        let root = try shortTempDir("maie-uni")
+        let suite = "local.maie.unified-checks." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer {
+            prefs.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let repo = root.appendingPathComponent("paes-repo")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+
+        let connection = OpenAIConnection(loadSaved: false)
+        connection.route = .openAIAPI
+        connection.models = [ModelChoice(id: "test-model", name: "Test")]
+        connection.selectedModel = "test-model"
+
+        let projectsFile = root.appendingPathComponent("projects.json")
+        let projects = ProjectStore(connection: connection, file: projectsFile, preferences: prefs)
+        check(projects.createProject(named: "PAES"))
+        let paesID = projects.project!.id
+        check(projects.project?.folder == nil)
+        check(projects.linkFolder(repo, to: paesID))
+        check(projects.projectMatching(folder: repo.path)?.id == paesID)
+        check(projects.saveDecision(title: "Transport", text: "Always use Unix sockets for local hooks.", for: paesID))
+
+        // Restoring remembers last selected project
+        let reopened = ProjectStore(connection: connection, file: projectsFile, preferences: prefs)
+        check(reopened.projectID == paesID)
+
+        // Opt-in project decisions inside Claude discussion: off by default, requires fresh confirmation when enabled
+        var sends = 0
+        let sessions = SessionStore(connection: connection, historyURL: root.appendingPathComponent("sessions.json"),
+                                    persistDebounceMilliseconds: 0, modelResponder: { _, _ in sends += 1; return "OK" })
+        sessions.projectDecisionsProvider = { folder in
+            guard let project = projects.projectMatching(folder: folder) else { return [] }
+            return projects.includedDecisions(for: project)
+        }
+        let payload: [String: Any] = [
+            "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+            "session_id": "uni-s1", "tool_use_id": "uni-t1", "cwd": repo.path,
+            "tool_input": ["questions": [["question": "Which IPC?", "multiSelect": false,
+                "options": [["label": "Sockets", "description": "Fast"], ["label": "Files", "description": "Slow"]]]]]
+        ]
+        let env = HookEnvelope(id: UUID(), runID: sessions.runID, pid: getpid(), created: Date(), timeout: 60,
+                               payload: try JSONSerialization.data(withJSONObject: payload))
+        try sessions.ingest(env, handle: MockHookHandle())
+
+        check(sessions.sessionsMatching(folder: repo.path).count == 1)
+        check(sessions.pendingQuestionsMatching(folder: repo.path).count == 1)
+        check(sessions.activeSession?.includesProjectDecisions == false)
+
+        sessions.setComposer("Explain options")
+        sessions.requestModel(.discuss)
+        check(sessions.previewNeedsConfirmation)
+        check(sessions.preview?.text.contains("Always use Unix sockets") == false,
+              "Project decisions must not leak into Claude requests while toggle is off")
+        sessions.sendPreview()
+        for _ in 0..<200 where !sessions.busySessionIDs.isEmpty { await Task.yield() }
+        check(sends == 1)
+
+        // Turning on project decisions expands scope -> requires fresh confirmation and shows decision in preview
+        sessions.enableProjectDecisions(true)
+        sessions.setComposer("Apply our decision")
+        sessions.requestModel(.discuss)
+        check(sessions.previewNeedsConfirmation, "Enabling project decisions must require fresh confirmation")
+        check(sessions.preview?.text.contains("Always use Unix sockets") == true)
+        sessions.sendPreview()
+        for _ in 0..<200 where !sessions.busySessionIDs.isEmpty { await Task.yield() }
+        check(sends == 2)
+
+        // Narrowing scope back off stays approved
+        sessions.enableProjectDecisions(false)
+        sessions.setComposer("Another follow up")
+        sessions.requestModel(.discuss)
+        check(sessions.preview == nil)
+        for _ in 0..<200 where !sessions.busySessionIDs.isEmpty { await Task.yield() }
+        check(sends == 3)
+        print("PASS: Unified workspace, folder linking, and opt-in project decisions in Claude")
+    }
+
+    @MainActor static func checkRefreshLifecycle() async throws {
+        let root = try shortTempDir("maie-ref")
+        let previousRoot = ProcessInfo.processInfo.environment["MAIE_DATA_DIR"]
+        setenv("MAIE_DATA_DIR", root.path, 1)
+        let suite = "local.maie.refresh-checks." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer {
+            preferences.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+            if let previousRoot { setenv("MAIE_DATA_DIR", previousRoot, 1) } else { unsetenv("MAIE_DATA_DIR") }
+        }
+        try LocalStorage.directory(root)
+        let fixture = RefreshFixture()
+        let account = ChatGPTAccount(clientID: "synthetic-client", subject: "synthetic-subject", email: "synthetic@example.invalid",
+            accessToken: "synthetic-old", refreshToken: "synthetic-refresh", idToken: "", expiresAt: .distantPast, scopes: [])
+        func connected() throws -> OpenAIConnection {
+            fixture.credentials[account.clientID] = try JSONEncoder().encode(account)
+            preferences.set(account.clientID, forKey: "maie.activeAccount")
+            let connection = OpenAIConnection(preferences: preferences, services: fixture.services)
+            connection.models = [ModelChoice(id: "test-model", name: "Test")]
+            connection.selectedModel = "test-model"
+            return connection
+        }
+
+        let connection = try connected()
+        var question = SavedRequest(id: UUID(), toolUseID: "synthetic-tool", cwd: "/tmp/fictional-project", transcriptPath: nil,
+            question: "A synthetic question", options: [], created: Date(), expiresAt: .distantPast)
+        question.status = .inactive; question.composer = "A synthetic message"
+        let history = root.appendingPathComponent("history.json")
+        try LocalStorage.write([SavedSession(id: "synthetic-session", requests: [question])], to: history)
+        var settled = false
+        let store = SessionStore(connection: connection, historyURL: history, modelResponder: { _, _ in
+            defer { settled = true }
+            try await connection.loadModels()
+            return "Synthetic response"
+        })
+        store.requestModel(.discuss); store.sendPreview()
+        await fixture.waitForRefreshes(1)
+        store.deleteSession("synthetic-session")
+        await connection.signOut()
+        let signedOutRevision = connection.authorizationRevision
+        fixture.release()
+        for _ in 0..<10_000 where !settled { await Task.yield() }
+        check(settled && !connection.isConnected && fixture.credentials[account.clientID] == nil)
+        check(connection.authorizationRevision == signedOutRevision)
+
+        let other = try connected()
+        let old = Task { try await other.loadModels() }
+        await fixture.waitForRefreshes(2)
+        other.useChatGPT()
+        let newer = Task { try await other.loadModels() }
+        await fixture.waitForRefreshes(3)
+        fixture.release()
+        do { try await old.value; preconditionFailure("Stale refresh installed") } catch is CancellationError {}
+        let shared = Task { try await other.loadModels() }
+        for _ in 0..<100 { await Task.yield() }
+        check(fixture.refreshCount == 3)
+        fixture.release()
+        try await newer.value; try await shared.value
+        let saved = try JSONDecoder().decode(ChatGPTAccount.self, from: fixture.credentials[account.clientID]!)
+        check(saved.refreshToken == "synthetic-replacement" && fixture.modelCount == 2)
+
+        // Remove account deletes credentials and removes account from saved list
+        other.accounts = [AccountLabel(id: account.clientID, email: account.email, subject: account.subject)]
+        other.selectedAccountID = account.clientID
+        await other.removeAccount(account.clientID)
+        check(other.accounts.isEmpty && !other.isConnected && fixture.credentials[account.clientID] == nil)
+        print("PASS: Refresh lifecycle and account removal")
+    }
+
+    static func checkIdentityClaimsAndRSAKeyConversion() throws {
+        let validClaims: [String: Any] = [
+            "iss": OpenAIWire.issuer, "aud": "test-client", "sub": "test-subject",
+            "nonce": "test-nonce", "exp": Date().timeIntervalSince1970 + 300
+        ]
+        try OpenAIWire.validateClaims(validClaims, clientID: "test-client", nonce: "test-nonce")
+        for (key, value) in [("iss", "https://invalid.example"), ("aud", "other-client"), ("nonce", "wrong-nonce"), ("sub", "")] {
+            var invalid = validClaims; invalid[key] = value
+            expectThrows("Invalid claim accepted") { try OpenAIWire.validateClaims(invalid, clientID: "test-client", nonce: "test-nonce") }
+        }
+        var expired = validClaims; expired["exp"] = Date().timeIntervalSince1970 - 1
+        expectThrows("Expired claim accepted") { try OpenAIWire.validateClaims(expired, clientID: "test-client", nonce: "test-nonce") }
+        check(String(data: OpenAIWire.form(["test": "a+b&c=d\n"]), encoding: .utf8) == "test=a%2Bb%26c%3Dd%0A")
+
+        let privateKey = SecKeyCreateRandomKey([
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeySizeInBits as String: 2048,
+            kSecPrivateKeyAttrs as String: [kSecAttrIsPermanent as String: false]
+        ] as CFDictionary, nil)!
+        let publicKey = SecKeyCopyPublicKey(privateKey)!
+        let exported = SecKeyCopyExternalRepresentation(publicKey, nil)! as Data
+        var cursor = 0
+        func readDER(_ expected: UInt8) -> Data {
+            check(exported[cursor] == expected); cursor += 1
+            var length = Int(exported[cursor]); cursor += 1
+            if length & 0x80 != 0 {
+                let count = length & 0x7f; length = 0
+                for _ in 0..<count { length = (length << 8) | Int(exported[cursor]); cursor += 1 }
+            }
+            let start = cursor
+            if expected != 0x30 { cursor += length }
+            return exported.subdata(in: start..<(start + length))
+        }
+        _ = readDER(0x30)
+        let modulus = readDER(0x02), exponent = readDER(0x02)
+        let rebuilt = try OpenAIWire.rsaKey(modulus: modulus, exponent: exponent)
+        let signedText = Data("Synthetic identity signature".utf8)
+        let signature = SecKeyCreateSignature(privateKey, .rsaSignatureMessagePKCS1v15SHA256, signedText as CFData, nil)!
+        check(SecKeyVerifySignature(rebuilt, .rsaSignatureMessagePKCS1v15SHA256, signedText as CFData, signature, nil))
+        check(!SecKeyVerifySignature(rebuilt, .rsaSignatureMessagePKCS1v15SHA256, Data("Tampered".utf8) as CFData, signature, nil))
+        print("PASS: OIDC claims and RSA JWKS verification")
+    }
+
+    @MainActor static func checkOAuthCallbackCancellation() async throws {
+        let cancelled = OAuthCallback()
+        cancelled.cancel()
+        do { try await cancelled.start(); preconditionFailure("Cancelled callback started") } catch is CancellationError {}
+        var opened = false
+        do { _ = try await cancelled.wait { opened = true }; preconditionFailure("Cancelled callback waited") } catch is CancellationError {}
+        check(!opened)
+
+        let waiting = OAuthCallback()
+        let task = Task { try await waiting.wait() }
+        await Task.yield()
+        task.cancel()
+        do { _ = try await task.value; preconditionFailure("Cancelled wait did not settle") } catch is CancellationError {}
+        print("PASS: OAuth callback cancellation")
+    }
+
+    @MainActor static func checkUnixSocketBridgeEndToEnd() async throws {
+        let root = try shortTempDir("maie-sock")
+        let previousRoot = ProcessInfo.processInfo.environment["MAIE_DATA_DIR"]
+        setenv("MAIE_DATA_DIR", root.path, 1)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            if let previousRoot { setenv("MAIE_DATA_DIR", previousRoot, 1) } else { unsetenv("MAIE_DATA_DIR") }
+        }
+        let connection = OpenAIConnection(loadSaved: false)
+        let store = SessionStore(connection: connection, historyURL: root.appendingPathComponent("sessions.json"))
+        try store.start(bindSocket: true)
+        defer { store.stop() }
+
+        let payload: [String: Any] = [
+            "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+            "session_id": "sock-session", "tool_use_id": "sock-tool", "cwd": "/tmp/sock-proj",
+            "tool_input": ["unknown": true, "questions": [["question": "Choose transport?", "multiSelect": false,
+                "options": [["label": "Socket", "description": "Fast"], ["label": "File", "description": "Slow"]]]]]
+        ]
+        let payloadData = try JSONSerialization.data(withJSONObject: payload)
+        let socketURL = HookFiles.socketURL
+
+        let clientTask = Task.detached { () throws -> [String: Any] in
+            let res = try HookBridgeClient.wait(payload: payloadData, timeout: 10, socketURL: socketURL)
+            res.sendReceipt(submitted: true)
+            return res.output
+        }
+
+        for _ in 0..<200 where store.activeRequest == nil {
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        check(store.activeRequest != nil, "Socket bridge did not deliver request")
+        store.setDraft("Socket")
+        store.submit()
+
+        let output = try await clientTask.value
+        let specific = output["hookSpecificOutput"] as? [String: Any]
+        check(specific?["permissionDecision"] as? String == "allow")
+        let updated = specific?["updatedInput"] as? [String: Any]
+        check((updated?["answers"] as? [String: String])?["Choose transport?"] == "Socket")
+        check(updated?["unknown"] as? Bool == true)
+
+        for _ in 0..<200 where store.activeRequest?.status != .submitted {
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        check(store.activeRequest?.status == .submitted)
+        print("PASS: Unix domain socket bridge end-to-end")
+    }
+}
