@@ -129,7 +129,7 @@ private let readingWidth: CGFloat = 560
 /// Below this window height the composer, draft and action bar tighten so the discussion keeps room.
 private let compactHeight: CGFloat = 640
 
-private extension View {
+extension View {
     func readingColumn() -> some View {
         frame(maxWidth: readingWidth, alignment: .leading).padding(.horizontal, 22).frame(maxWidth: .infinity)
     }
@@ -137,6 +137,7 @@ private extension View {
 
 struct PrototypeView: View {
     @ObservedObject var store: SessionStore
+    @ObservedObject var projects: ProjectStore
     @ObservedObject var connection: OpenAIConnection
     let resize: (Bool) -> Void
     var automaticallyShowConnection = true
@@ -173,7 +174,9 @@ struct PrototypeView: View {
                     .readingColumn().padding(.vertical, 10).background(accent.opacity(0.07))
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            if let request = store.activeRequest, let session = store.activeSession {
+            if store.showsProjectDiscussion {
+                ProjectDiscussionView(store: projects, connection: connection, claudeBusy: !store.busySessionIDs.isEmpty)
+            } else if let request = store.activeRequest, let session = store.activeSession {
                 requestHeader(request, session: session)
                 if store.reviewingGroupID == request.bridgeID && store.activeGroup.count > 1 {
                     answerReview(request)
@@ -182,9 +185,9 @@ struct PrototypeView: View {
                 Spacer()
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Room to think.").font(.system(size: 28, design: .serif))
-                    Text("Claude’s next question will appear here.")
+                    Text("Open a project or wait for a Claude question.")
                         .font(.system(size: 13)).foregroundStyle(muted)
-                    Button("Connection") { presentation.showsConnection = true }
+                    Button("Open Project") { store.showsProjectDiscussion = true }
                         .buttonStyle(.bordered)
                     if !store.sessions.isEmpty {
                         Button("Sessions") { presentation.showsSessions = true }
@@ -218,8 +221,10 @@ struct PrototypeView: View {
         }
         .onAppear { if automaticallyShowConnection && !connection.isConnected { presentation.showsConnection = true } }
         .onReceive(NotificationCenter.default.publisher(for: .maieFocusDiscussion)) { _ in
+            guard !store.showsProjectDiscussion else { return }
             presentation.discussionOpen = true; focus = .discussion
         }
+        .onChange(of: store.showsProjectDiscussion) { _ in store.preview = nil; focus = nil }
         .onChange(of: store.activeRequestID) { _ in focus = nil }
         .onChange(of: focus) { store.editorFocused = $0 != nil }
         .onDisappear { store.editorFocused = false }
@@ -257,12 +262,15 @@ struct PrototypeView: View {
             Text("maie").font(.system(size: 25, design: .serif)).tracking(-0.9)
             WindowDragRegion().frame(maxWidth: .infinity).frame(height: 38)
                 .help("Drag this window next to your chat")
+            Button(store.showsProjectDiscussion ? "Claude" : "Projects") {
+                store.showsProjectDiscussion.toggle()
+            }.buttonStyle(.borderless).font(.system(size: 12))
             Button { presentation.showsConnection.toggle() } label: {
                 Image(systemName: connection.verified ? "person.crop.circle.badge.checkmark" : "person.crop.circle")
                     .font(.system(size: 15)).frame(width: 28, height: 28)
             }.buttonStyle(.plain).help("Connection and billing").accessibilityLabel("Connection")
                 .popover(isPresented: $presentation.showsConnection, arrowEdge: .bottom) {
-                    ConnectionView(connection: connection).disabled(!store.busySessionIDs.isEmpty)
+                    ConnectionView(connection: connection).disabled(!store.busySessionIDs.isEmpty || projects.isThinking)
                 }
         }.padding(.leading, 20).padding(.trailing, 12).padding(.vertical, 9)
     }
@@ -500,31 +508,10 @@ struct PrototypeView: View {
             }
         }
     }
-    private var modelMenu: some View {
-        Menu {
-            Picker("Model", selection: $connection.selectedModel) {
-                ForEach(connection.models) { Text($0.name).tag($0.id) }
-            }
-            Picker("Thinking time", selection: Binding(get: { connection.selectedEffort }, set: connection.selectEffort)) {
-                ForEach(connection.effortChoices, id: \.self) { Text($0.label).tag($0) }
-            }
-        } label: {
-            Text("\(connection.currentModel?.name ?? "Choose model") · \(connection.selectedEffort.label)")
-                .font(.system(size: 11, weight: .medium)).foregroundStyle(muted)
-                .lineLimit(1).truncationMode(.middle)
-        }
-        .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
-        .font(.system(size: 11)).foregroundStyle(muted)
-        .frame(maxWidth: 280, alignment: .leading)
-        .disabled(connection.models.isEmpty || connection.busy || !store.busySessionIDs.isEmpty)
-        .help("Choose a model and thinking time")
-        .accessibilityLabel("Model and thinking time")
-    }
-
     private func composer(_ request: SavedRequest, session: SavedSession) -> some View {
         VStack(alignment: .leading, spacing: compact ? 4 : 7) {
             HStack {
-                modelMenu
+                ModelPicker(connection: connection).disabled(!store.busySessionIDs.isEmpty)
                 Spacer()
             }
             HStack(alignment: .bottom, spacing: 8) {

@@ -15,6 +15,11 @@ supported version. Review changes before building or enabling its hook.
 - Project text is sent only after an explicit model action. The initial
   confirmation shows connection and data scope. New scope requires confirmation.
   Model/effort are visible; API billing never activates as a fallback.
+- Project discussions review each send. Selecting a folder does not read its
+  contents. Maie reads the clipboard only when asked to paste an attachment.
+  Pasted screenshots are re-encoded in memory and sent only with the request
+  that shows their preview. Project conversations and attachments are not
+  written to disk by Maie.
 - Questions, transcripts and model replies are untrusted text. Maie offers no
   model tools, command execution or active web rendering.
 - The three reviewed skills are compiled from fixed repo paths during build.
@@ -47,8 +52,9 @@ Maie trusts the logged-in macOS user and their project settings. Malware running
 as that user, a compromised OS, malicious changes to the installed helper, and
 external backup retention are outside its protection boundary.
 
-Conversation JSON is not encrypted by Maie. Context, questions and drafts can
-contain sensitive material; inspect what is included before sending. OpenAI
+Conversation JSON and saved project decisions are not encrypted by Maie.
+Context, questions and drafts can contain sensitive material; inspect what is
+included before sending. OpenAI
 requests set store=false, which is not a promise of zero provider-side retention.
 Deleting a session removes Maie's local record, not remote data or backups.
 

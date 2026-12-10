@@ -58,6 +58,8 @@ Another host hook can still block a returned answer.
 - prototype/LocalStorage.swift: bounded persistence and Keychain storage.
 - spike/HookCore.swift: shared request validation and lifetime primitives,
   retained at its original path because the build imports it directly.
+- prototype/ProjectStore.swift and ProjectDiscussionView.swift: independent
+  project discussion, pasted attachments and the local decision editor.
 - prototype/setup-hook.py: fresh project-local setup, previewed before --apply.
 - prototype/ModelChecks.swift, BridgeChecks.py, SetupHookChecks.py and
   SkillChecks.py: the offline checks run by prototype/build.sh.
@@ -86,7 +88,15 @@ Requests contain the current question/options, draft, up to 24 recent Maie
 messages, three earlier explicitly submitted answers, and optional Claude context.
 Context reads at most the last 256 KiB of the indicated transcript, selecting
 matching canonical user/assistant text with a total 12,000-character excerpt.
-There is no repository ingestion, adaptive memory or browser/tool execution.
+There is no repository ingestion, automatic memory or browser/tool execution.
+
+Project discussion uses the same Responses transport, with a separate request
+preview before each send. It includes the project name, the optional user-saved
+decision, up to 12 bounded recent messages, and the current prompt with its
+optional pasted checkpoint and screenshot. A pasted image is resized and
+re-encoded locally, then included inline for that request. Project discussion
+never feeds an answer into the Claude bridge. New Claude questions offer
+explicit navigation while the project discussion is open.
 
 ## State and limits
 
@@ -98,6 +108,11 @@ Old oversized files need manual recovery. Model text is bounded to 256 KiB;
 each answer sent to Claude is bounded to 8 KiB. Helper decision packets have a
 512 KiB bound to allow JSON escaping of four answers and their question keys;
 the original input retains its 64 KiB bound.
+
+Project folder paths and one editable decision per folder are stored separately
+in `projects.json` with the same bounded atomic writes. Folder identity is the
+canonical local path. Project conversations and attachments are in memory for
+the current app run.
 
 The API-key route requires explicit activation and separate billing. Errors
 never switch routes automatically. Quota totals are not imported; Manage usage

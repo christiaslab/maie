@@ -15,6 +15,7 @@ import Security
         checkWindowZoom()
         checkQuestionNotifier()
         try await checkQuestionTaskRouting()
+        try await checkProjectDiscussion()
         if CommandLine.arguments.contains("--questions-only") { return }
         try await checkRefreshLifecycle()
         try await checkReplacementTask()
@@ -446,6 +447,112 @@ import Security
     }
 }
 
+extension ModelChecks {
+    @MainActor static func checkProjectDiscussion() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("maie-project-checks-" + UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let folder = root.appendingPathComponent("one/Repo")
+        let otherFolder = root.appendingPathComponent("two/Repo")
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        try files.createDirectory(at: otherFolder, withIntermediateDirectories: true)
+        let alias = root.appendingPathComponent("Repo alias")
+        try files.createSymbolicLink(at: alias, withDestinationURL: folder)
+        let history = root.appendingPathComponent("data/projects.json")
+        let connection = OpenAIConnection(loadSaved: false, preferences: nil)
+        connection.billing = "OpenAI API · separate billing"
+        let model = ModelChoice(id: "synthetic-model", name: "Synthetic")
+        connection.models = [model]
+        connection.selectedModel = model.id
+        var sends = 0
+        var shouldFail = true
+        let store = ProjectStore(connection: connection, file: history, respond: { preview in
+            sends += 1
+            let input = preview.input.last?["content"] as? [[String: String]]
+            precondition(input?.first?["text"]?.contains("Synthetic agent checkpoint.") == true)
+            precondition(input?.last?["type"] == "input_image")
+            precondition(input?.last?["image_url"]?.hasPrefix("data:image/jpeg;base64,") == true)
+            let body = try OpenAIWire.responseBody(model: model, effort: preview.effort, input: preview.input,
+                                                   instructions: ProjectStore.instructions, structuredDraft: false)
+            precondition(body["store"] as? Bool == false && body["tools"] == nil)
+            if shouldFail { throw MaieError.message("Synthetic provider failure.") }
+            return "A synthetic assessment."
+        })
+        func settle() async {
+            for _ in 0..<100 where store.isThinking { await Task.yield() }
+            precondition(!store.isThinking)
+        }
+
+        store.open(folder)
+        let projectID = store.project!.id
+        store.open(alias)
+        precondition(store.project?.id == projectID && store.projects.count == 1)
+        store.setComposer("Does the evidence support the recommendation?")
+        store.pasteCheckpoint("Synthetic agent checkpoint.")
+        let pixel = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMwjFkEAAHxATC1Jgy/AAAAAElFTkSuQmCC")!
+        store.pasteScreenshot(Data([1, 2, 3]))
+        precondition(store.discussion.screenshot == nil && !store.error.isEmpty)
+        store.pasteScreenshot(pixel)
+        precondition(store.discussion.screenshot != nil)
+        store.prepare()
+        precondition(store.preview != nil && sends == 0)
+        store.preview = nil
+        precondition(sends == 0 && store.discussion.messages.isEmpty)
+        store.prepare()
+        connection.billing = "ChatGPT plan"
+        store.sendPreview()
+        precondition(sends == 0 && !store.error.isEmpty)
+        connection.billing = "OpenAI API · separate billing"
+        store.prepare()
+        store.sendPreview()
+        await settle()
+        precondition(sends == 1 && store.discussion.screenshot != nil && !store.discussion.composer.isEmpty)
+        shouldFail = false
+        store.prepare()
+        store.sendPreview()
+        await settle()
+        precondition(sends == 2 && store.discussion.messages.count == 2 && store.discussion.screenshot == nil)
+        precondition(store.project?.decision == nil, "A discussion cannot save a decision")
+        store.setComposer("What did we miss?")
+        store.prepare()
+        precondition(store.preview?.history.first?.inputText.contains("Synthetic agent checkpoint.") == true)
+        precondition(store.preview?.screenshot == nil, "A screenshot must not be sent again implicitly")
+
+        let decision = "Keep drafts on disk because the tool runs offline."
+        precondition(store.saveDecision(decision, for: projectID))
+        precondition(store.preview == nil, "A changed decision invalidates a prepared send")
+        store.newDiscussion()
+        store.setComposer("Why did we choose this?")
+        store.prepare()
+        precondition(store.preview?.decision?.text == decision && store.preview?.history.isEmpty == true)
+        store.setIncludesDecision(false)
+        store.prepare()
+        precondition(store.preview?.decision == nil)
+        store.open(otherFolder)
+        precondition(store.project?.id != projectID && store.project?.name == "Repo")
+        precondition(store.preview == nil && !store.saveDecision("Wrong project", for: projectID))
+        store.setComposer("What have we decided?")
+        store.prepare()
+        precondition(store.preview?.decision == nil && store.preview?.history.isEmpty == true)
+
+        let serialized = try String(contentsOf: history, encoding: .utf8)
+        precondition(serialized.contains(decision) && !serialized.contains("Synthetic agent checkpoint.") &&
+                     !serialized.contains("image_url") && !serialized.contains("Why did we choose this?"))
+        let restored = ProjectStore(connection: connection, file: history, respond: { _ in
+            preconditionFailure("Reopening or previewing a project must not send")
+        })
+        restored.open(folder)
+        restored.setComposer("Remind me of our reasoning.")
+        restored.prepare()
+        precondition(restored.preview?.decision?.text == decision && restored.preview?.history.isEmpty == true)
+        precondition(restored.saveDecision("", for: projectID))
+        let afterRemoval = ProjectStore(connection: connection, file: history)
+        afterRemoval.open(folder)
+        precondition(afterRemoval.project?.decision == nil)
+        print("Project discussion checks passed: explicit preview, screenshot and checkpoint input, retry, local decision recall, folder isolation and removal.")
+    }
+}
+
 @MainActor private final class RecordingNotificationCenter: QuestionNotificationCenter {
     var authorizations = 0
     var posted: [(identifier: String, title: String, body: String)] = []
@@ -597,8 +704,12 @@ extension ModelChecks {
             input["questions"] = questions; value["tool_input"] = input
             do { _ = try QuestionRequest.parse(JSONSerialization.data(withJSONObject: value)); preconditionFailure("Invalid question set accepted") } catch { }
         }
+        store.showsProjectDiscussion = true
         try store.ingest(batch)
-        precondition(store.activeGroup.count == 4 && store.activeRequestID == batch.id && store.questionNotice?.count == 4)
+        precondition(store.activeRequest == nil && store.showsProjectDiscussion && store.pendingQuestions.count == 1 &&
+                     store.questionNotice?.count == 4)
+        precondition(store.showPendingQuestion(store.pendingQuestions[0]) && !store.showsProjectDiscussion)
+        precondition(store.activeGroup.count == 4 && store.activeRequestID == batch.id && store.questionNotice == nil)
         let ids = store.activeGroup.map(\.id)
         store.setDraft(exact); store.setComposer("Explain this question")
         store.applyDraftResponse(try DraftResponse.parse(#"{"kind":"clarification","text":"First question discussion only"}"#), sessionID: "batch-session", requestID: ids[0])

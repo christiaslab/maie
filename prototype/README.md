@@ -50,6 +50,27 @@ billing. Errors never switch to API billing. Restart returns to the ChatGPT
 route and reloads its account's catalog. Remove saved API key is available in
 Connection. Never paste OAuth tokens into the API-key field.
 
+## Project discussion
+
+1. Choose **Projects → Choose Folder…** and select a project directory.
+2. Copy a screenshot or checkpoint, then click **Paste Attachment**. You can
+   remove either attachment before sending and paste ordinary text directly
+   into **Ask Maie**. Enter what you want Maie to evaluate and use the arrow
+   to review the payload, model, thinking time and billing before sending.
+3. Use **Decision → Save Decision** to write what you decided and why.
+   The editor also lets you replace or remove the saved decision.
+4. Choose **New Discussion** to clear the current conversation and composer.
+   The saved decision remains visible and is included by default. Turn off
+   **Include saved decision** to exclude only the saved record from the request.
+   Recent messages may still contain the decision.
+
+The folder is the project identity, and opening a symlink to it selects the
+same project. Other folders, including separate Git worktrees, have separate
+decisions. Maie does not read the selected folder's contents. One decision
+per folder survives restart in `projects.json` in Maie's local support folder.
+Project discussions and attachments stay in memory while the app runs.
+Screenshots are sent only with the message they are attached to.
+
 ## Claude Code setup
 
 After a completed connection test, keep Maie open. From the source directory:
@@ -139,11 +160,12 @@ states. Transcript writes can lag; the current hook question is authoritative.
 
 Requests include the current question/options, draft, optional excerpt, up to
 24 recent Maie messages and three earlier explicitly submitted answers. There is
-no full-repository ingestion, clipboard access, adaptive memory or chat import.
+no full-repository ingestion, automatic memory or chat import.
 OpenAI requests use store=false, which does not guarantee zero provider retention.
 
 App data is in `~/Library/Application Support/Maie/`: sessions.json contains
-history/drafts/context, accounts.json contains non-token account labels,
+Claude history/drafts/context, projects.json contains selected folder paths and
+saved decisions, accounts.json contains non-token account labels,
 host.json contains an opaque host ID, and bridge/ contains temporary packets.
 Tokens/API keys are in Keychain. Directory/file permissions are 0700/0600;
 conversation JSON is not encrypted by Maie. Disk encryption/backups follow the Mac.

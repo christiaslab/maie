@@ -124,6 +124,7 @@ struct QuestionNotice: Identifiable, Equatable {
     @Published var error = ""
     @Published var busySessionIDs = Set<String>()
     @Published var preview: ModelPreview?
+    @Published var showsProjectDiscussion = false
     @Published private(set) var questionNotice: QuestionNotice?
     @Published private(set) var questionRevealID = UUID()
     @Published private(set) var reviewingGroupID: UUID?
@@ -167,6 +168,7 @@ struct QuestionNotice: Identifiable, Equatable {
     }
     @discardableResult func showPendingQuestion(_ target: QuestionNotice) -> Bool {
         guard pendingQuestions.contains(where: { $0.id == target.id && $0.sessionID == target.sessionID }) else { return false }
+        showsProjectDiscussion = false
         selectSession(target.sessionID); selectRequest(target.id)
         questionRevealID = UUID()
         if questionNotice?.id == target.id { questionNotice = nil }
@@ -370,8 +372,9 @@ struct QuestionNotice: Identifiable, Equatable {
         live[envelope.id] = (envelope, ContinuousClock.now.advanced(by: .seconds(remaining)))
         consumed.insert(envelope.id)
         // A notice offers navigation without interrupting another editor or session.
-        let canSelect = activeRequest == nil || (activeSessionID == request.sessionID && !editorFocused &&
-            !busySessionIDs.contains(activeSessionID) && activeRequest?.status != .waiting && activeRequest?.status != .sending)
+        let canSelect = !showsProjectDiscussion && (activeRequest == nil ||
+            (activeSessionID == request.sessionID && !editorFocused &&
+             !busySessionIDs.contains(activeSessionID) && activeRequest?.status != .waiting && activeRequest?.status != .sending))
         if canSelect {
             activeSessionID = request.sessionID; activeRequestID = envelope.id
             preview = nil; reviewingGroupID = nil; questionRevealID = UUID()

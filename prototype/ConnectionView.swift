@@ -1,5 +1,29 @@
 import SwiftUI
 
+struct ModelPicker: View {
+    @ObservedObject var connection: OpenAIConnection
+
+    var body: some View {
+        Menu {
+            Picker("Model", selection: $connection.selectedModel) {
+                ForEach(connection.models) { Text($0.name).tag($0.id) }
+            }
+            Picker("Thinking time", selection: Binding(get: { connection.selectedEffort }, set: connection.selectEffort)) {
+                ForEach(connection.effortChoices, id: \.self) { Text($0.label).tag($0) }
+            }
+        } label: {
+            Text("\(connection.currentModel?.name ?? "Choose model") · \(connection.selectedEffort.label)")
+                .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
+        .font(.system(size: 11)).frame(maxWidth: 280, alignment: .leading)
+        .disabled(connection.models.isEmpty || connection.busy)
+        .help("Choose a model and thinking time")
+        .accessibilityLabel("Model and thinking time")
+    }
+}
+
 final class ConnectionPresentation: ObservableObject {
     @Published var apiKey = ""
     @Published var showsAPI = false

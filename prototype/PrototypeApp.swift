@@ -79,6 +79,7 @@ final class ThinkingPanel: NSWindow {
 @MainActor final class PrototypeDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate {
     private let connection = OpenAIConnection()
     private lazy var store = SessionStore(connection: connection)
+    private lazy var projects = ProjectStore(connection: connection)
     private let notifier = QuestionNotifier(center: SystemQuestionNotificationCenter())
     private var panel: ThinkingPanel!
     private var statusItem: NSStatusItem!
@@ -108,7 +109,7 @@ final class ThinkingPanel: NSWindow {
         panel.hasShadow = true
         panel.delegate = self
 
-        let view = PrototypeView(store: store, connection: connection,
+        let view = PrototypeView(store: store, projects: projects, connection: connection,
                                  resize: { [weak self] expanded in self?.resize(expanded: expanded) })
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .ignoresSafeArea(.container, edges: .top)
@@ -227,17 +228,18 @@ final class ThinkingPanel: NSWindow {
 
     private func hide() { panel.orderOut(nil) }
     @objc private func focusDiscussion() {
-        guard store.activeRequest != nil else { return }
+        guard store.activeRequest != nil || store.showsProjectDiscussion else { return }
         show()
         NotificationCenter.default.post(name: .maieFocusDiscussion, object: nil)
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        menuItem.action != #selector(focusDiscussion) || store.activeRequest != nil
+        menuItem.action != #selector(focusDiscussion) || store.activeRequest != nil || store.showsProjectDiscussion
     }
 
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationWillTerminate(_ notification: Notification) {
+        projects.stopResponse()
         store.stop()
         notifier.reconcile([], windowVisible: false)
     }

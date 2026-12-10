@@ -2,8 +2,9 @@
 
 # Maie
 
-A small macOS companion for thinking through questions from Claude Code.
-Discuss the choices, ask for an explanation, and send your own answer back.
+A small macOS companion for thinking through project decisions and questions
+from Claude Code. Discuss a checkpoint or screenshot, or work through Claude's
+options and send your own answer back.
 
 The name Maie draws on Socratic maieutics: helping someone bring their own
 thinking into words through questions and dialogue. You work through the
@@ -19,9 +20,9 @@ app distribution. See [validation and limits](docs/VALIDATION.md).
 
 ## Get started
 
-Requires macOS 13+, the Swift compiler and macOS SDK, Python 3, and a local
-Claude Code installation that supports AskUserQuestion hooks with
-onFailure=block.
+Requires macOS 13+, the Swift compiler and macOS SDK, and Python 3. The optional
+Claude Code integration needs a local installation that supports AskUserQuestion
+hooks with onFailure=block.
 
 ```sh
 sh prototype/build.sh
@@ -35,6 +36,10 @@ Finder.
 2. Choose a model and thinking time, then use **Connection check → Check
    connection**. Model access depends on your account, and usage counts
    against your ChatGPT plan.
+
+Open **Projects** to discuss a folder. The following steps enable the optional
+Claude Code integration.
+
 3. Keep Maie open and preview setup for your Claude Code project:
 
    ```sh
@@ -53,6 +58,10 @@ while a question is waiting.
 
 ## Everyday use
 
+- In **Projects**, choose a folder and use **Paste Attachment** to bring in a
+  screenshot or text checkpoint. **Decision → Save Decision** stores your
+  decision and reasoning locally. **New Discussion** starts fresh with the
+  saved decision available for the next request.
 - Ask Maie a question in your preferred language. Replies start concise and can
   explain a point or teach one small step when asked.
 - The first send in each session and app run asks you to confirm the
