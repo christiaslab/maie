@@ -14,6 +14,7 @@ Follow [AGENTS.md](AGENTS.md). In short:
 ## Releases
 
 Bump `CFBundleShortVersionString` and `CFBundleVersion` in
-`prototype/Info.plist`, update [CHANGELOG.md](CHANGELOG.md), merge, then push a
-matching tag such as `v0.3.0`. The release workflow builds, checks and publishes
-an unsigned `Maie.app` zip with SHA-256 checksums.
+`prototype/Info.plist`, add a `## X.Y.Z — date` entry to
+[CHANGELOG.md](CHANGELOG.md), merge, then push a matching tag such as `v0.3.0`.
+The release workflow builds, checks and publishes an unsigned `Maie.app` zip
+with SHA-256 checksums, using that changelog entry as the release notes.
