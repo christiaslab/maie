@@ -75,6 +75,7 @@ private func shortTempDir(_ prefix: String) throws -> URL {
         checkWindowZoom()
         checkQuestionNotifier()
         try checkMultiProviderWiresAndStreams()
+        try checkProviderWireRequestsAndCollection()
         try checkCompiledSkillsMatchSource()
         try await checkTaskRouterAndOverrides()
         checkOpenRouterModelsAndRoles()
@@ -260,6 +261,67 @@ private func shortTempDir(_ prefix: String) throws -> URL {
         check(OpenAIWire.httpErrorMessage(statusCode: 401, route: .anthropicAPI).contains("Anthropic"))
         check(OpenAIWire.httpErrorMessage(statusCode: 401, route: .openAIAPI).contains("No billing fallback"))
         print("PASS: Multi-provider wires and SSE streams")
+    }
+
+    static func checkProviderWireRequestsAndCollection() throws {
+        let model = ModelChoice(id: "synthetic-model", name: "Synthetic")
+        let input: [[String: Any]] = [["role": "user", "content": "Hello"]]
+        func request(_ route: BillingRoute, token: String = "tok", base: String = "http://localhost:11434/v1") throws -> URLRequest {
+            try ProviderWire.streamingRequest(route: route, token: token, model: model, effort: .modelDefault,
+                input: input, instructions: "Be brief.", structuredDraft: false, compatibleBaseURL: base)
+        }
+        func body(_ request: URLRequest) throws -> [String: Any] {
+            try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any] ?? [:]
+        }
+
+        let router = try request(.openRouter)
+        check(router.url?.absoluteString == "https://openrouter.ai/api/v1/chat/completions")
+        check(router.httpMethod == "POST" && router.timeoutInterval == 120)
+        check(router.value(forHTTPHeaderField: "Authorization") == "Bearer tok")
+        check(router.value(forHTTPHeaderField: "X-Title") == "Maie")
+        check(try body(router)["model"] as? String == "synthetic-model")
+
+        for route in [BillingRoute.chatGPTPlan, .openAIAPI] {
+            let openAI = try request(route)
+            check(openAI.url?.absoluteString == "https://api.openai.com/v1/responses")
+            check(openAI.value(forHTTPHeaderField: "Authorization") == "Bearer tok")
+            check(try body(openAI)["store"] as? Bool == false, "OpenAI requests must not be stored")
+        }
+
+        let anthropic = try request(.anthropicAPI)
+        check(anthropic.url?.absoluteString == "https://api.anthropic.com/v1/messages")
+        check(anthropic.value(forHTTPHeaderField: "x-api-key") == "tok")
+        check(anthropic.value(forHTTPHeaderField: "Authorization") == nil, "Anthropic key must not travel as a bearer token")
+        check(anthropic.value(forHTTPHeaderField: "anthropic-version") == AnthropicWire.version)
+
+        let local = try request(.openAICompatible, token: "")
+        check(local.url?.absoluteString == "http://localhost:11434/v1/chat/completions")
+        check(local.value(forHTTPHeaderField: "Authorization") == nil, "Keyless local endpoints send no Authorization")
+        expectThrows("Remote plain HTTP must be rejected before any request exists") {
+            _ = try request(.openAICompatible, base: "http://remote.example.com/v1")
+        }
+
+        func read(_ route: BillingRoute, _ lines: [String]) throws -> (deltas: [String], text: String) {
+            var reader = ProviderEventReader(route: route)
+            let deltas = try lines.compactMap { try reader.read(line: $0) }
+            return (deltas, try reader.result())
+        }
+        let streamed = try read(.openRouter, [
+            ": keep-alive",
+            "event: message",
+            #"data: {"choices":[{"delta":{"content":"Hi "},"finish_reason":null}]}"#,
+            #"data:{"choices":[{"delta":{"content":"there"},"finish_reason":"stop"}]}"#,
+            "data: [DONE]"
+        ])
+        check(streamed.text == "Hi there" && streamed.deltas == ["Hi ", "there"], "Deltas and final text must match")
+        check(try read(.anthropicAPI, [
+            #"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{}"}}"#,
+            #"data: {"type":"message_stop"}"#
+        ]).text == "{}")
+        expectThrows("A stream without completion must not return text") {
+            _ = try read(.chatGPTPlan, [#"data: {"type":"response.output_text.delta","delta":"Partial"}"#])
+        }
+        print("PASS: Provider wire requests and stream collection")
     }
 
     static func checkCompiledSkillsMatchSource() throws {

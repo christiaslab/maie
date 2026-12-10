@@ -2,6 +2,8 @@
 
 # Maie
 
+[![checks](https://github.com/christiaslab/maie/actions/workflows/checks.yml/badge.svg)](https://github.com/christiaslab/maie/actions/workflows/checks.yml)
+
 A small native macOS app for thinking through project decisions and answering
 Claude Code questions. Discuss a screenshot or an agent checkpoint, stream
 replies natively with Markdown tables and blocks, and save project briefs,
@@ -22,6 +24,10 @@ Zero third-party dependencies.
 sh prototype/build.sh
 sh prototype/run.sh
 ```
+
+Tagged [releases](https://github.com/christiaslab/maie/releases) include an
+unsigned `Maie.app` zip with SHA-256 checksums. macOS blocks unsigned apps on
+first launch; building from source avoids that.
 
 Open **Connection** to choose an explicit provider route:
 - **OpenRouter** (one key for Claude, GPT, Gemini, and `:free` models, with
@@ -48,7 +54,8 @@ Saved decisions, project discussions, and Claude sessions are local. Explicit
 model requests send the included context to the selected provider only.
 
 [User guide](prototype/README.md) · [Architecture](docs/ARCHITECTURE.md) ·
-[Security](SECURITY.md) · [Validation](docs/VALIDATION.md)
+[Security](SECURITY.md) · [Validation](docs/VALIDATION.md) ·
+[Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
 [MIT](LICENSE) © 2026 Panagiotis Christias. The explanation and teaching
 guidance adapts Matt Pocock's work. See the

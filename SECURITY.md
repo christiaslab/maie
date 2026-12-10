@@ -1,9 +1,10 @@
 # Security
 
-Maie is a local macOS source build. Development builds lack an App Sandbox
-entitlement, Developer ID signing and notarization. Maie trusts the logged-in
-user and their project settings. Malware running as that user, a compromised
-OS, a modified helper and external backups are outside this boundary.
+Maie is a local macOS source build. Development and release builds lack an App
+Sandbox entitlement, Developer ID signing and notarization. Maie trusts the
+logged-in user and their project settings. Malware running as that user, a
+compromised OS, a modified helper and external backups are outside this
+boundary.
 
 ## Credentials and outbound data
 
@@ -47,7 +48,6 @@ generic reply such as “continue” cannot authorize any option. See
 
 ## Report a vulnerability
 
-Use private vulnerability reporting if available, or ask the maintainer for a
-private channel. Keep credentials, actual conversations and exploit details
+Use [private vulnerability reporting](https://github.com/christiaslab/maie/security/advisories/new). Keep credentials, actual conversations and exploit details
 out of public issues. [Validation](docs/VALIDATION.md) records the scope of the
 offline and live checks.
