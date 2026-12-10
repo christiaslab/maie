@@ -1,0 +1,25 @@
+name: Bug
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Steps, expected result and actual result. Do not paste credentials or real conversations.
+    validations:
+      required: true
+  - type: dropdown
+    id: route
+    attributes:
+      label: Connection route
+      options: [OpenRouter, ChatGPT plan, OpenAI API, Anthropic API, Local / custom, Not model-related]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Maie version and macOS version
+      placeholder: 0.3.0 on macOS 27.2
+    validations:
+      required: true

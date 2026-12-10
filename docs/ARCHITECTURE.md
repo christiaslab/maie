@@ -106,8 +106,10 @@ and stops the bridge. Motion respects the system reduced-motion preference.
 | Package manifest | `Package.swift` |
 | Core storage, guidance & routing | `Sources/MaieCore/LocalStorage.swift`, `DiscussionGuidance.swift`, `TaskRouter.swift` |
 | Hook protocol & Unix socket bridge | `Sources/MaieCore/HookCore.swift`, `HookTransport.swift`, `Sources/MaieHook/HookMain.swift` |
-| Multi-provider connection & streaming | `Sources/MaieCore/ProviderConnection.swift` |
+| Provider routes, models & wire formats | `Sources/MaieCore/ProviderModels.swift`, `ProviderWire.swift` (request building and stream reading per route), `OpenAIWire.swift` (OpenAI requests, OAuth and ID-token checks) |
+| Connection state & credentials | `Sources/MaieCore/ProviderConnection.swift` |
 | Claude sessions & project decisions | `Sources/MaieCore/SessionModel.swift`, `ProjectStore.swift`, `QuestionNotifier.swift` |
 | Native macOS UI | `Sources/MaieApp/MaieApp.swift`, `MainView.swift`, `ProjectDiscussionView.swift`, `ConnectionView.swift`, `MarkdownView.swift`, `Theme.swift` |
 | Discussion guidance skills | [Four reviewed skill bodies](../skills/README.md), compiled into Swift by `prototype/generate-guidance.py` |
+| CI & releases | `.github/workflows/checks.yml`, `release.yml` (tag `v*` publishes an unsigned zip), `codeql.yml` (weekly) |
 | Build, setup & checks | `prototype/build.sh`, `prototype/setup-hook.py`, `Tests/MaieChecks/MaieChecks.swift`, `prototype/BridgeChecks.py`, `prototype/SetupHookChecks.py`, `prototype/SkillChecks.py` |
