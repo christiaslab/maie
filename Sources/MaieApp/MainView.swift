@@ -1165,6 +1165,7 @@ struct MainView: View {
             TextEditor(text: Binding(get: { store.activeRequest?.draft ?? "" }, set: store.setDraft))
                 .font(.system(size: MaieType.body)).lineSpacing(3).scrollContentBackground(.hidden).focused($focus, equals: .draft)
                 .accessibilityLabel("Editable draft final answer to Claude")
+                .scrollIndicators(draftExpanded(request) ? .automatic : .never)
                 .padding(compact ? 5 : 7).frame(height: draftExpanded(request) ? (compact ? 48 : 84) : 34)
                 .background(theme.surface, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.line, lineWidth: 1))

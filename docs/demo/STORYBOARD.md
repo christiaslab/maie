@@ -2,15 +2,15 @@
 
 ## Visual showcase (synthetic **Trailmap** project)
 
-These three dark-mode screenshots come from rendering the real SwiftUI views
-in `Sources/MaieApp/` against synthetic **Trailmap** data and offline test
-replies. No live model requests or real user credentials/projects are used.
+These three dark-mode screenshots come from a separate copy of the app
+(own bundle id and `MAIE_DATA_DIR`) loaded with synthetic **Trailmap** data
+and offline test replies. No live model requests or real user credentials/projects are used.
 
 | Image | View | What it shows |
 | --- | --- | --- |
-| [maie-workspace.png](maie-workspace.png) | Project workspace | Unified **Trailmap** workspace with `Brief & Decisions · 1`, rendered native Markdown comparison table from **Architect**, explicit **Challenger** second opinion, and `Auto · Architect` role selector |
-| [maie-openrouter.png](maie-openrouter.png) | OpenRouter connection | Clean connected key state (key field hidden until editing), **Smart Roles** auto-routing toggle, 1-click **Free / Balanced / Best** presets, per-role model pricing, and filtered text-model list |
-| [maie-claude.png](maie-claude.png) | Claude Code question | Active **Trailmap** question bridged from `AskUserQuestion`, opt-in project context (`Brief · 1 decision`), Architect discussion with `Second opinion recommended`, and explicit **Send to Claude** draft gate |
+| [maie-workspace.png](maie-workspace.png) | Project chat | **Trailmap** chat with a wrapped native Markdown table, **Project memory supplied** and an explicit **Challenger** second opinion |
+| [maie-memory.png](maie-memory.png) | Memory sheet | `Memory.md` with Active and Exploring sections, a quoted reply from **Remember…** and the handoff prompt button |
+| [maie-claude.png](maie-claude.png) | Claude Code question | Synthetic three-question **Trailmap** set from `AskUserQuestion`, **Evaluate all questions** and the editable answer before **Send to Claude** |
 
 ## Earlier video demos
 

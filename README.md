@@ -13,7 +13,7 @@ decisions, and discussions locally.
 
 | Project evaluation & second opinion | OpenRouter smart roles & presets | Claude Code question workspace |
 | :---: | :---: | :---: |
-| <img src="docs/demo/maie-workspace.png" alt="Project evaluation with native Markdown table and Challenger second opinion" width="280"> | <img src="docs/demo/maie-openrouter.png" alt="OpenRouter connection with Smart Roles and Free / Balanced / Best presets" width="210"> | <img src="docs/demo/maie-claude.png" alt="Claude Code AskUserQuestion flow with project brief context and editable draft" width="280"> |
+| <img src="docs/demo/maie-workspace.png" alt="Trailmap project chat with a wrapped Markdown table and a Challenger second opinion" width="280"> | <img src="docs/demo/maie-memory.png" alt="Project memory sheet with Active and Exploring sections and a quoted reply" width="280"> | <img src="docs/demo/maie-claude.png" alt="Claude Code question set with an editable answer before Send to Claude" width="280"> |
 
 *Synthetic project (**Trailmap**) rendered in native dark mode with offline test replies.*
 
