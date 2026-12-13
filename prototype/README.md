@@ -18,10 +18,10 @@ reopen it.
 Open **Connection** and pick a provider explicitly:
 
 - **OpenRouter:** One API key for Claude, GPT, Gemini, and free models with
-  live token pricing and automatic **Fast / Architect / Challenger** role
-  routing (and 1-click **Second opinion**).
+  live token pricing. Pick the main model, and a **Challenger** model for
+  1-click **Second opinion**.
 - **ChatGPT plan:** Click **Continue with ChatGPT**, complete sign-in in your
-  browser, choose a model, and optionally run **Check connection → Test reply**.
+  browser and choose a model.
 - **Claude / OpenAI API key:** Enter a key to activate separate API billing.
   Errors never switch routes. Restart returns to the ChatGPT route.
 - **Local:** Enter an endpoint URL (e.g. `http://localhost:11434/v1` for Ollama
@@ -40,11 +40,25 @@ route. Enter your Mac password only in the system Keychain dialog.
    change in route or included decisions, and every message carrying a new
    attachment opens **Review Message** first. Plain-text follow-ups in an
    approved scope send directly (use the eye icon to review any message).
-4. Use **+ Decision** to save multiple titled decisions per project, toggle
-   which decisions are included in context, or use **Suggest decision** to
-   draft a reviewable decision summary from your discussion.
-5. Use **New Discussion** to clear the current project conversation while
-   keeping saved decisions.
+4. Keep decisions in **Memory**. Projects that already have a brief or saved
+   decisions show a document icon to edit or remove them.
+5. Use **New chat** to archive sent messages. Open **Memory → History** to
+   inspect earlier conversations and revisions.
+
+## Project memory
+
+1. Choose a project. Open **Memory → Copy handoff prompt** and paste the prompt
+   into an existing ChatGPT conversation. Replace the template in the editor
+   with the reviewed Markdown reply. Keep the three heading names unchanged.
+   Signing in to ChatGPT does not import history.
+2. Keep confirmed guidance under `## Active`, open ideas under `## Exploring`
+   and old decisions under `## Superseded`. Use **Save memory** to confirm.
+   **Show in Finder** locates the editable file (UTF-8, 16 KiB maximum).
+3. Expand **Project memory supplied** under a reply to inspect the context
+   sent. Hover a reply to show **Remember…**, which opens an editable quote
+   under Exploring. Edit it and save explicitly or cancel.
+4. To share a personal principle across projects, pin the same approved
+   Markdown file in each project's **Brief & Docs**. Maie only reads it.
 
 Decisions and project discussion text survive restart; screenshots stay in
 memory and are sent once with their reviewed message.
@@ -70,6 +84,9 @@ unrelated settings. You can also pass `--helper /path/to/Maie.app/Contents/Helpe
 - The first model action per Claude session and app run previews the data and
   connection. A new transcript source, account, provider or billing route
   requires fresh confirmation.
+- Enable **Include project context** to include the linked project's memory,
+  brief, pinned excerpts and decisions. **Evaluate all questions** starts one
+  discussion for the set. Jump to a question with the numbered menu.
 - **Suggest answer** returns a wording proposal or a clarification. **Use in
   draft** copies a proposal into the editable answer. For sets of up to four
   questions, use **Previous / Next**, then review the whole set. Only **Send to

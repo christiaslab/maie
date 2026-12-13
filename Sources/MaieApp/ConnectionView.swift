@@ -61,12 +61,12 @@ struct ModelPicker: View {
         } label: {
             HStack(spacing: 4) {
                 Text(pillLabel).lineLimit(1).truncationMode(.middle)
-                Image(systemName: "chevron.down").font(.system(size: 8))
+                Image(systemName: "chevron.down").font(.system(size: MaieType.caption))
             }
-            .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            .font(.system(size: MaieType.small, weight: .medium)).foregroundStyle(.secondary)
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .font(.system(size: 11))
+        .font(.system(size: MaieType.small))
         .disabled(connection.models.isEmpty || connection.busy)
         .help("Choose a model or task role")
         .accessibilityLabel("Model")
@@ -74,7 +74,7 @@ struct ModelPicker: View {
 }
 
 final class ConnectionPresentation: ObservableObject {
-    @Published var selectedTab: BillingRoute = .openRouter
+    @Published var selectedTab: BillingRoute = .chatGPTPlan
     @Published var openRouterKey = ""
     @Published var editingOpenRouterKey = false
     @Published var modelFilter = ""
@@ -88,12 +88,10 @@ final class ConnectionPresentation: ObservableObject {
     @Published var compatibleKey = ""
     @Published var compatibleModel = ""
     @Published var showsRoles = true
-    @Published var showsCheck = false
 }
 
 struct ConnectionView: View {
     @ObservedObject var connection: OpenAIConnection
-    @ObservedObject var routingPreferences: RoutingPreferenceStore
     @StateObject private var presentation = ConnectionPresentation()
 
     private var filteredModels: [ModelChoice] {
@@ -113,7 +111,7 @@ struct ConnectionView: View {
                     Spacer()
                     if connection.isConnected {
                         Text(connection.billing)
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.system(size: MaieType.caption, weight: .medium))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 8).padding(.vertical, 3)
                             .background(.primary.opacity(0.06), in: Capsule())
@@ -136,7 +134,7 @@ struct ConnectionView: View {
                 if connection.busy { ProgressView().controlSize(.small) }
                 if connection.signingIn { Button("Cancel sign-in") { connection.cancelSignIn() } }
                 if connection.statusIsVisible && !connection.status.isEmpty {
-                    Text(connection.status).font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(connection.status).font(.system(size: MaieType.small)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
 
@@ -158,21 +156,10 @@ struct ConnectionView: View {
                     }
                 }
 
-                if presentation.selectedTab == connection.route && connection.isConnected {
-                    Divider()
-                    DisclosureGroup("Check connection", isExpanded: $presentation.showsCheck) {
-                        HStack(spacing: 10) {
-                            Button("Reload models") { Task { await connection.refreshModels() } }
-                                .disabled(connection.busy || !connection.isConnected)
-                            Button("Test reply") { Task { await connection.verify() } }
-                                .disabled(connection.busy || connection.models.isEmpty)
-                        }.padding(.top, 8)
-                    }
-                }
-            }.font(.system(size: 12)).padding(18).frame(width: 420, alignment: .leading)
+            }.font(.system(size: MaieType.text)).padding(18).frame(width: 420, alignment: .leading)
         }.frame(width: 420, height: 520)
         .onAppear {
-            presentation.selectedTab = connection.isConnected ? connection.route : .openRouter
+            presentation.selectedTab = connection.route
             presentation.compatibleURL = connection.compatibleEndpointURL
         }
         .alert("Connected to ChatGPT", isPresented: $connection.welcome) {
@@ -197,7 +184,7 @@ struct ConnectionView: View {
             if connection.route == route && connection.isConnected && !editing.wrappedValue {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    Text(connectedText).font(.system(size: 12, weight: .medium))
+                    Text(connectedText).font(.system(size: MaieType.text, weight: .medium))
                 }
                 HStack(spacing: 10) {
                     Button("Change key") { editing.wrappedValue = true }.disabled(connection.busy)
@@ -259,7 +246,7 @@ struct ConnectionView: View {
         case .chatGPTPlan:
             VStack(alignment: .leading, spacing: 10) {
                 if connection.route == .chatGPTPlan && connection.isConnected {
-                    Text(connection.accountDescription).font(.system(size: 13, weight: .medium)).textSelection(.enabled)
+                    Text(connection.accountDescription).font(.system(size: MaieType.body, weight: .medium)).textSelection(.enabled)
                     if connection.needsReauth {
                         Button("Sign in again") { Task { await connection.signIn() } }
                             .buttonStyle(.borderedProminent).disabled(connection.busy)
@@ -349,52 +336,36 @@ struct ConnectionView: View {
 
     private var openRouterRolesAndCatalog: some View {
         VStack(alignment: .leading, spacing: 10) {
-            DisclosureGroup("Smart Roles", isExpanded: $presentation.showsRoles) {
+            DisclosureGroup("Second opinion model", isExpanded: $presentation.showsRoles) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Auto-select role by task", isOn: Binding(
-                        get: { connection.autoRoleRouting },
-                        set: { connection.setAutoRoleRouting($0) }
-                    )).toggleStyle(.switch).controlSize(.mini)
-
                     HStack(spacing: 6) {
-                        Text("Preset").font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text("Preset").font(.system(size: MaieType.small)).foregroundStyle(.secondary)
                         Spacer()
                         ForEach(OpenRouterRolePreset.allCases, id: \.self) { preset in
                             Button(preset.label) {
                                 connection.applyOpenRouterPreset(preset)
                                 presentation.freeOnly = (preset == .free)
                             }
-                            .buttonStyle(.bordered).controlSize(.mini)
-                            .disabled(connection.busy || connection.models.isEmpty)
+                            .buttonStyle(.bordered).controlSize(.small)
+                            .disabled(connection.busy || connection.models.isEmpty ||
+                                      (preset == .free && !connection.models.contains(where: \.isFree)))
                         }
                     }
 
-                    ForEach([TaskRole.fast, .architect, .challenger], id: \.self) { role in
-                        let currentID = connection.modelID(for: role)
-                        let choice = connection.models.first { $0.id == currentID }
-                        HStack(spacing: 6) {
-                            Text(role.label).font(.system(size: 11, weight: .semibold)).frame(width: 68, alignment: .leading)
-                            Text(choice?.name ?? currentID)
-                                .font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
-                            Spacer()
-                            if let price = choice?.priceLabel {
-                                Text(price).font(.system(size: 9)).foregroundStyle(.secondary)
-                            }
-                            Button(presentation.assignTarget == role ? "Pick below" : "Set") {
-                                presentation.assignTarget = presentation.assignTarget == role ? nil : role
-                            }
-                            .buttonStyle(.bordered).controlSize(.mini)
+                    let currentID = connection.modelID(for: .challenger)
+                    let choice = connection.models.first { $0.id == currentID }
+                    HStack(spacing: 6) {
+                        Text(TaskRole.challenger.label).font(.system(size: MaieType.small, weight: .semibold)).frame(width: 74, alignment: .leading)
+                        Text(choice?.name ?? currentID)
+                            .font(.system(size: MaieType.small)).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        if let price = choice?.priceLabel {
+                            Text(price).font(.system(size: MaieType.caption)).foregroundStyle(.secondary)
                         }
-                    }
-
-                    if !routingPreferences.overrides.isEmpty {
-                        HStack {
-                            Text("\(routingPreferences.overrides.count) learned rule\(routingPreferences.overrides.count == 1 ? "" : "s")")
-                                .font(.system(size: 10)).foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Reset learned") { routingPreferences.reset() }
-                                .buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(.secondary)
+                        Button(presentation.assignTarget == .challenger ? "Pick below" : "Set") {
+                            presentation.assignTarget = presentation.assignTarget == .challenger ? nil : .challenger
                         }
+                        .buttonStyle(.bordered).controlSize(.small)
                     }
                 }.padding(.top, 6)
             }
@@ -420,12 +391,12 @@ struct ConnectionView: View {
                             } label: {
                                 HStack(spacing: 6) {
                                     if model.id == connection.selectedModel && presentation.assignTarget == nil {
-                                        Image(systemName: "checkmark").font(.system(size: 9))
+                                        Image(systemName: "checkmark").font(.system(size: MaieType.caption))
                                     }
-                                    Text(model.name).font(.system(size: 11)).lineLimit(1).truncationMode(.tail)
+                                    Text(model.name).font(.system(size: MaieType.small)).lineLimit(1).truncationMode(.tail)
                                     Spacer()
                                     if let price = model.priceLabel {
-                                        Text(price).font(.system(size: 9)).foregroundStyle(.secondary)
+                                        Text(price).font(.system(size: MaieType.caption)).foregroundStyle(.secondary)
                                     }
                                 }
                                 .padding(.horizontal, 6).padding(.vertical, 4)

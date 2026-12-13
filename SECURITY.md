@@ -34,7 +34,13 @@ boundary.
 Project paths, decisions, and discussions (text only, no screenshots), plus
 Claude history, drafts and transcript excerpts, are stored in
 application-support JSON with `0700`/`0600` permissions and atomic replacement.
-Maie does not encrypt this JSON. Local deletion leaves provider records and
+Under `Projects/<project UUID>/`, Maie stores editable `Memory.md` and private
+JSON archives of earlier project chats and in-app memory revisions. Messages
+can contain copies of the memory supplied with replies. Editing the current
+file does not redact historical copies. Recall, not offered in the UI,
+sends up to three reviewable excerpts from project chat text when a stored
+project enables it. Each new selection requires review.
+Maie does not encrypt these local files. Local deletion leaves provider records and
 external backups outside its scope.
 
 Only **Send to Claude** can approve exact answers for the originating live tool

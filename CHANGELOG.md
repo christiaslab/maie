@@ -3,6 +3,18 @@
 Notable changes per release. Versions follow `CFBundleShortVersionString` in
 `prototype/Info.plist`.
 
+## Unreleased
+
+- Project memory: one reviewed `Memory.md` per project with Active, Exploring
+  and Superseded sections, revision history and a ChatGPT handoff prompt.
+- Chat continuity across fresh project chats and shared evaluation of Claude
+  question sets.
+- Guarded second opinion through the normal review path, with bounded input.
+- Larger type scale, wrapping Markdown tables, project rename and relink.
+- Fewer controls: no automatic role selection, recall toggle, Explain simply,
+  Suggest decision or connection test. The brief and decisions editor remains
+  only for projects that already use it.
+
 ## 0.3.0 — 2026-12-10
 
 - Swift Package layout, Unix domain socket bridge and `maie-hook` helper.

@@ -108,6 +108,15 @@ final class ThinkingPanel: NSWindow {
             guard let self, let project = self.projects.projectMatching(folder: folder) else { return "" }
             return self.projects.projectBriefContext(for: project)
         }
+        store.projectHasMemory = { [weak self] folder in
+            guard let self, let project = self.projects.projectMatching(folder: folder) else { return false }
+            return project.recallHistory == true ||
+                FileManager.default.fileExists(atPath: self.projects.memory(for: project.id).document.path)
+        }
+        store.projectMemoryProvider = { [weak self] folder, query in
+            guard let self, let project = self.projects.projectMatching(folder: folder) else { return "" }
+            return self.projects.memoryContext(for: project, query: query)
+        }
         store.onPendingQuestionsChange = { [weak self] in
             self?.updatePendingIndicator()
             self?.reconcileNotifications()

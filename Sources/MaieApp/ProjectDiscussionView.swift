@@ -21,6 +21,7 @@ struct ProjectDiscussionView: View {
     let claudeBusy: Bool
     let liveClaudeNotice: QuestionNotice?
     let onOpenClaudeQuestion: (QuestionNotice) -> Void
+    let onRemember: (MemoryTarget) -> Void
     let onEditDecision: (DecisionEditTarget) -> Void
 
     @StateObject private var presentation = ProjectChatPresentation()
@@ -36,10 +37,10 @@ struct ProjectDiscussionView: View {
                 HStack(spacing: 8) {
                     Circle().fill(theme.accent).frame(width: 6, height: 6)
                     Text(notice.count == 1 ? "Claude is asking a question" : "Claude is asking \(notice.count) questions")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: MaieType.small, weight: .medium))
                     Spacer()
                     Button("Answer") { onOpenClaudeQuestion(notice) }
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: MaieType.small, weight: .medium))
                         .foregroundStyle(theme.paper)
                         .padding(.horizontal, 10).padding(.vertical, 4)
                         .background(theme.accent, in: Capsule())
@@ -55,7 +56,7 @@ struct ProjectDiscussionView: View {
             }
             if !store.error.isEmpty {
                 HStack(alignment: .center, spacing: 10) {
-                    Text(store.error).font(.system(size: 11)).textSelection(.enabled)
+                    Text(store.error).font(.system(size: MaieType.small)).textSelection(.enabled)
                     Spacer()
                     if connection.needsReauth && connection.route == .chatGPTPlan {
                         Button("Sign in again") { Task { await connection.signIn() } }
@@ -70,7 +71,7 @@ struct ProjectDiscussionView: View {
                 RoundedRectangle(cornerRadius: 12)
                     .strokeBorder(theme.accent, style: StrokeStyle(lineWidth: 2, dash: [6]))
                     .background(theme.accent.opacity(0.06))
-                    .overlay(Text("Drop image or text file").font(.system(size: 13, weight: .medium)))
+                    .overlay(Text("Drop image or text file").font(.system(size: MaieType.body, weight: .medium)))
                     .padding(10)
                     .allowsHitTesting(false)
             }
@@ -93,15 +94,17 @@ struct ProjectDiscussionView: View {
                                 .font(.system(size: 22, design: .serif))
                             let briefCount = (project.brief.isEmpty ? 0 : 1) + project.pinnedFiles.count
                             let decisionCount = store.includedDecisions(for: project).count
-                            if briefCount == 0 && decisionCount == 0 {
+                            let hasMemory = project.recallHistory == true || FileManager.default.fileExists(atPath: store.memory(for: project.id).document.path)
+                            if briefCount == 0 && decisionCount == 0 && !hasMemory {
                                 Text("Paste a screenshot, drop a note, or ask a question.")
-                                    .font(.system(size: 12)).foregroundStyle(theme.muted)
+                                    .font(.system(size: MaieType.text)).foregroundStyle(theme.muted)
                             } else {
                                 let parts = [
+                                    hasMemory ? "Project memory" : nil,
                                     briefCount > 0 ? "Brief active" : nil,
                                     decisionCount > 0 ? "\(decisionCount) decision\(decisionCount == 1 ? "" : "s") active" : nil
                                 ].compactMap { $0 }.joined(separator: " · ")
-                                Text(parts).font(.system(size: 12)).foregroundStyle(theme.muted)
+                                Text(parts).font(.system(size: MaieType.text)).foregroundStyle(theme.muted)
                             }
                         }
                         .padding(.top, 14)
@@ -117,31 +120,40 @@ struct ProjectDiscussionView: View {
                                     Text(message.modelLabel.map { "maie · \($0)" } ?? "maie")
                                 }
                                 Spacer()
+                                let suggestion = ProjectMemory.candidate(message.text)
+                                QuietAction(always: suggestion != nil) {
+                                    Button(suggestion == nil ? "Remember…" : "Review memory suggestion…") {
+                                        store.error = ""
+                                        let source = "Project chat · \(message.role) · \(message.id.uuidString.prefix(8))"
+                                        onRemember(MemoryTarget(project: project, excerpt: source + "\n" + (suggestion ?? message.text)))
+                                    }.buttonStyle(.plain).foregroundStyle(theme.muted).disabled(store.isThinking)
+                                }
                                 if message.role != "user" {
                                     Button {
                                         NSPasteboard.general.clearContents()
                                         NSPasteboard.general.setString(message.text, forType: .string)
                                     } label: {
-                                        Image(systemName: "doc.on.doc").font(.system(size: 10))
+                                        Image(systemName: "doc.on.doc").font(.system(size: MaieType.caption))
                                     }.buttonStyle(.plain).foregroundStyle(theme.muted).help("Copy reply")
                                 }
                             }
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.system(size: MaieType.caption, weight: .medium))
                             .foregroundStyle(message.role == "user" ? theme.muted : theme.accent)
 
                             if message.role == "user" {
-                                Text(message.text).font(.system(size: 13)).lineSpacing(4).textSelection(.enabled)
+                                Text(message.text).font(.system(size: MaieType.body)).lineSpacing(4).textSelection(.enabled)
                             } else {
                                 MarkdownView(source: message.text)
                             }
+                            if let sources = message.memorySources { MemorySources(text: sources) }
                             if !message.checkpoint.isEmpty {
                                 DisclosureGroup("Attached note") {
-                                    Text(message.checkpoint).font(.system(size: 12)).textSelection(.enabled)
-                                }.font(.system(size: 11)).foregroundStyle(theme.muted)
+                                    Text(message.checkpoint).font(.system(size: MaieType.text)).textSelection(.enabled)
+                                }.font(.system(size: MaieType.small)).foregroundStyle(theme.muted)
                             }
                             if message.sentScreenshot {
                                 Label("Image sent", systemImage: "photo")
-                                    .font(.system(size: 11)).foregroundStyle(theme.muted)
+                                    .font(.system(size: MaieType.small)).foregroundStyle(theme.muted)
                             }
                             if message.id == messages.last?.id && store.canRequestSecondOpinion && !claudeBusy {
                                 secondOpinionButton(recommended: message.suggestSecondOpinion == true)
@@ -151,14 +163,16 @@ struct ProjectDiscussionView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(message.role == "user" ? 12 : 0)
                         .background(message.role == "user" ? theme.surface : .clear, in: RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
+                        .modifier(RevealsQuietActionsOnHover())
                     }
                     if let suggestion = store.suggestedDecision, suggestion.projectID == project.id {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Suggested decision").font(.system(size: 11, weight: .medium)).foregroundStyle(theme.accent)
+                            Text("Suggested decision").font(.system(size: MaieType.small, weight: .medium)).foregroundStyle(theme.accent)
                             if !suggestion.title.isEmpty {
-                                Text(suggestion.title).font(.system(size: 13, weight: .semibold))
+                                Text(suggestion.title).font(.system(size: MaieType.body, weight: .semibold))
                             }
-                            Text(suggestion.text).font(.system(size: 13)).lineSpacing(3).textSelection(.enabled)
+                            Text(suggestion.text).font(.system(size: MaieType.body)).lineSpacing(3).textSelection(.enabled)
                             HStack(spacing: 10) {
                                 Button("Review & Save") {
                                     onEditDecision(DecisionEditTarget(project: project, existingID: nil,
@@ -166,7 +180,7 @@ struct ProjectDiscussionView: View {
                                 }.buttonStyle(.borderedProminent).controlSize(.small)
                                 Button("Dismiss") { store.dismissSuggestedDecision() }
                                     .buttonStyle(.plain).foregroundStyle(theme.muted)
-                            }.font(.system(size: 11))
+                            }.font(.system(size: MaieType.small))
                         }
                         .padding(12)
                         .background(theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
@@ -175,15 +189,15 @@ struct ProjectDiscussionView: View {
                     if store.isThinking {
                         VStack(alignment: .leading, spacing: 8) {
                             if !store.streamingReply.isEmpty {
-                                Text("maie").font(.system(size: 10, weight: .medium)).foregroundStyle(theme.accent)
+                                Text("maie").font(.system(size: MaieType.caption, weight: .medium)).foregroundStyle(theme.accent)
                                 MarkdownView(source: store.streamingReply)
                             }
                             HStack(spacing: 8) {
                                 ProgressView().controlSize(.small)
                                 Text(store.streamingReply.isEmpty ? "Thinking…" : "Replying…")
-                                    .font(.system(size: 11)).foregroundStyle(theme.muted)
+                                    .font(.system(size: MaieType.small)).foregroundStyle(theme.muted)
                                 Button("Stop", action: store.stopResponse)
-                                    .font(.system(size: 11)).buttonStyle(.plain).foregroundStyle(theme.accent)
+                                    .font(.system(size: MaieType.small)).buttonStyle(.plain).foregroundStyle(theme.accent)
                             }
                         }
                     }
@@ -207,9 +221,9 @@ struct ProjectDiscussionView: View {
         let challengerName = connection.modelName(for: connection.modelID(for: .challenger))
         return Button { store.requestSecondOpinion() } label: {
             HStack(spacing: 5) {
-                Image(systemName: "arrow.triangle.branch").font(.system(size: 10))
+                Image(systemName: "arrow.triangle.branch").font(.system(size: MaieType.caption))
                 Text(recommended ? "Second opinion recommended" : "Second opinion")
-                    .font(.system(size: 11, weight: recommended ? .medium : .regular))
+                    .font(.system(size: MaieType.small, weight: recommended ? .medium : .regular))
             }
             .padding(.horizontal, 9).padding(.vertical, 4)
             .background(recommended ? theme.accent.opacity(0.14) : theme.surface, in: Capsule())
@@ -217,7 +231,7 @@ struct ProjectDiscussionView: View {
             .foregroundStyle(recommended ? theme.accent : theme.muted)
         }
         .buttonStyle(.plain)
-        .help("Ask \(challengerName) for an independent critique")
+        .help("Ask \(challengerName) · \(connection.usageLabel(for: connection.modelID(for: .challenger)))")
     }
 
     private var canSend: Bool {
@@ -238,14 +252,14 @@ struct ProjectDiscussionView: View {
                 Button(action: pasteAttachment) { Label("Paste", systemImage: "paperclip") }
                     .buttonStyle(.borderless).foregroundStyle(theme.muted).disabled(store.isThinking)
                     .help("Paste a screenshot, copied image file, or text note (or drag & drop)")
-            }.font(.system(size: 11))
+            }.font(.system(size: MaieType.small))
             if let screenshot = store.discussion.screenshot {
                 HStack(spacing: 10) {
                     ProjectScreenshotPreview(screenshot: screenshot, height: 54)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Image attached").font(.system(size: 11, weight: .medium))
-                        Text("Will ask for review before sending").font(.system(size: 10)).foregroundStyle(theme.muted)
+                        Text("Image attached").font(.system(size: MaieType.small, weight: .medium))
+                        Text("Will ask for review before sending").font(.system(size: MaieType.caption)).foregroundStyle(theme.muted)
                     }
                     Spacer()
                     Button(action: store.removeScreenshot) { Image(systemName: "xmark.circle.fill") }
@@ -258,8 +272,8 @@ struct ProjectDiscussionView: View {
             }
             if !store.discussion.checkpoint.isEmpty {
                 HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "doc.text").font(.system(size: 11)).foregroundStyle(theme.accent).padding(.top, 2)
-                    Text(store.discussion.checkpoint).font(.system(size: 11)).lineLimit(2).foregroundStyle(theme.muted)
+                    Image(systemName: "doc.text").font(.system(size: MaieType.small)).foregroundStyle(theme.accent).padding(.top, 2)
+                    Text(store.discussion.checkpoint).font(.system(size: MaieType.small)).lineLimit(2).foregroundStyle(theme.muted)
                     Spacer()
                     Button(action: store.removeCheckpoint) { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.plain).foregroundStyle(theme.muted)
@@ -271,16 +285,16 @@ struct ProjectDiscussionView: View {
             }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Ask Maie…", text: Binding(get: { store.discussion.composer }, set: store.setComposer), axis: .vertical)
-                    .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...4).focused($composerFocused)
+                    .textFieldStyle(.plain).font(.system(size: MaieType.body)).lineLimit(1...4).focused($composerFocused)
                     .accessibilityLabel("Ask Maie").disabled(store.isThinking)
                     .onSubmit { if !claudeBusy { store.requestSend() } }
                 Button(action: store.prepare) {
-                    Image(systemName: "eye").font(.system(size: 11)).frame(width: 24, height: 24)
+                    Image(systemName: "eye").font(.system(size: MaieType.small)).frame(width: 24, height: 24)
                 }.buttonStyle(.plain).foregroundStyle(theme.muted)
                     .help("Preview before sending")
                     .disabled(!canSend)
                 Button(action: store.requestSend) {
-                    Image(systemName: "arrow.up").font(.system(size: 12, weight: .semibold))
+                    Image(systemName: "arrow.up").font(.system(size: MaieType.text, weight: .semibold))
                         .foregroundStyle(canSend ? theme.paper : theme.muted)
                         .frame(width: 26, height: 26)
                         .background(canSend ? theme.accent : theme.ink.opacity(0.08), in: Circle())
@@ -289,7 +303,7 @@ struct ProjectDiscussionView: View {
                     .popover(isPresented: Binding(get: { store.preview != nil }, set: { if !$0 { store.preview = nil } }),
                              arrowEdge: .top) {
                         if let preview = store.preview {
-                            ProjectPayloadView(preview: preview, modelName: preview.modelLabel,
+                            ProjectPayloadView(preview: preview, modelName: preview.modelLabel, usage: connection.usageLabel(for: preview.model),
                                 send: store.sendPreview, cancel: { store.preview = nil })
                                 .disabled(claudeBusy)
                         }
@@ -375,11 +389,11 @@ struct ProjectDecisionEditor: View {
             Text(target.existingID == nil ? "New Decision" : "Edit Decision")
                 .font(.system(size: 20, design: .serif))
             TextField("Short title", text: $fields.title)
-                .textFieldStyle(.roundedBorder).font(.system(size: 13))
-            TextEditor(text: $fields.text).font(.system(size: 13)).frame(minHeight: 128)
+                .textFieldStyle(.roundedBorder).font(.system(size: MaieType.body))
+            TextEditor(text: $fields.text).font(.system(size: MaieType.body)).frame(minHeight: 128)
                 .accessibilityLabel("Decision and reasoning")
                 .border(.secondary.opacity(0.3))
-            if !store.error.isEmpty { Text(store.error).font(.system(size: 11)).foregroundStyle(.orange) }
+            if !store.error.isEmpty { Text(store.error).font(.system(size: MaieType.small)).foregroundStyle(.orange) }
             HStack {
                 if let existingID = target.existingID {
                     Button("Remove", role: .destructive) {
@@ -402,30 +416,36 @@ struct ProjectDecisionEditor: View {
 private struct ProjectPayloadView: View {
     let preview: ProjectSendPreview
     let modelName: String
+    let usage: String
     let send: () -> Void
     let cancel: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Review before sending").font(.system(size: 20, design: .serif))
-            Text("\(modelName) (\(preview.role.label)) · \(preview.billing)")
-                .font(.system(size: 11)).foregroundStyle(.secondary)
+            Text("\(modelName)\(preview.role == .challenger ? " (Challenger)" : "") · \(preview.billing)")
+                .font(.system(size: MaieType.small)).foregroundStyle(.secondary)
+            Text("\(preview.effort.label) · \(usage)").font(.system(size: MaieType.caption)).foregroundStyle(.secondary)
             Text("Sends \(preview.history.count) recent messages and \(preview.decisions.count) saved decision\(preview.decisions.count == 1 ? "" : "s")\(preview.briefContext.isEmpty ? "" : " + project brief").")
-                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .font(.system(size: MaieType.small)).foregroundStyle(.secondary)
+            if !preview.memoryContext.isEmpty {
+                Text("Includes project memory. Review the sources below.").font(.system(size: MaieType.caption))
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
+                    if !preview.memoryContext.isEmpty { MemorySources(text: preview.memoryContext) }
                     Text(preview.message.inputText).textSelection(.enabled)
                     if let screenshot = preview.screenshot {
                         ProjectScreenshotPreview(screenshot: screenshot, height: 140)
                     }
                     DisclosureGroup("Full text sent to \(preview.providerName)") {
-                        Text(([ProjectStore.instructions, preview.context] + preview.history.map {
+                        Text(([preview.instructions, preview.context] + preview.history.map {
                             "\($0.role): \($0.inputText)"
                         } + [preview.message.inputText]).joined(separator: "\n\n"))
-                            .font(.system(size: 11)).textSelection(.enabled).padding(.top, 8)
+                            .font(.system(size: MaieType.small)).textSelection(.enabled).padding(.top, 8)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }.font(.system(size: 13))
+            }.font(.system(size: MaieType.body))
             HStack {
                 Button("Back", action: cancel)
                 Spacer()

@@ -1,6 +1,6 @@
 # Maie discussion skills
 
-These are the four repo-owned skills used by Maie:
+These are the five repo-owned skills used by Maie:
 
 - [wait-what](wait-what/SKILL.md): re-explain a confusing point with background
   and a concrete example.
@@ -12,13 +12,16 @@ These are the four repo-owned skills used by Maie:
   architecture brief and saved decisions, explaining reasoning, trade-offs,
   runner-up and uncertainty.
 
+- [project-handoff](project-handoff/SKILL.md) provides the copyable prompt for
+  importing project knowledge from a previous conversation.
+
 The SKILL.md bodies are the source for the app's discussion guidance. During
-build, prototype/generate-guidance.py compiles only those three bodies into literal
+build, prototype/generate-guidance.py compiles only those five bodies into literal
 Swift strings under prototype/.build. Frontmatter stays out of model requests.
 The wait-what and teach bodies are included with the discussion routing guidance;
 the model follows the human's request. The refine body is included only with
 Suggest answer's structured response rules, because only that request can return
-a proposal. This is a fixed three-skill prompt set, not a general agent skill loader.
+a proposal. The handoff prompt is only copied on request. Evaluate guides option comparisons.
 
 Edit the SKILL.md source and rebuild. The build fails on missing/invalid inputs;
 the app has no editable runtime skill path or silent fallback copy. Full request
