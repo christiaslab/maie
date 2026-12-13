@@ -81,6 +81,8 @@ private func shortTempDir(_ prefix: String) throws -> URL {
         checkOpenRouterModelsAndRoles()
         try await checkProjectBriefPinnedDocsAndSecondOpinion()
         try await checkProjectMultipleDecisionsPersistenceAndScopeReview()
+        try await checkMemoryAndQuestionSets()
+        try await checkArchiveRollover()
         try await checkSessionDebouncedPersistenceAndStreaming()
         try await checkQuestionSetsSessionLabelsOptionRetentionAndBoundedHistory()
         try await checkUnifiedWorkspaceAndProjectDecisionsInClaude()
@@ -331,7 +333,8 @@ private func shortTempDir(_ prefix: String) throws -> URL {
         for (name, compiled) in [("wait-what", DiscussionGuidance.explain),
                                  ("teach", DiscussionGuidance.teach),
                                  ("refine", DiscussionGuidance.refine),
-                                 ("evaluate", DiscussionGuidance.evaluate)] {
+                                 ("evaluate", DiscussionGuidance.evaluate),
+                                 ("project-handoff", DiscussionGuidance.handoff)] {
             let file = skillRoot.appendingPathComponent(name).appendingPathComponent("SKILL.md")
             let text = try String(contentsOf: file, encoding: .utf8)
             let body = text.components(separatedBy: "\n---\n").dropFirst().joined(separator: "\n---\n")
@@ -401,6 +404,8 @@ private func shortTempDir(_ prefix: String) throws -> URL {
         check(roles.architect == "anthropic/claude-sonnet-4")
         check(roles.challenger == "google/gemini-2.5-pro", "Challenger picks a distinct model family")
 
+        let unavailable = OpenRouterWire.roles(for: .free, from: [sonnet])
+        check(unavailable.fast.isEmpty && unavailable.architect.isEmpty && unavailable.challenger.isEmpty)
         let freeRoles = OpenRouterWire.roles(for: .free, from: parsed)
         check(parsed.first { $0.id == freeRoles.fast }?.isFree == true)
         check(parsed.first { $0.id == freeRoles.architect }?.isFree == true)
@@ -443,14 +448,23 @@ private func shortTempDir(_ prefix: String) throws -> URL {
         var capturedModels: [String] = []
         let projects = ProjectStore(connection: connection, file: projectsFile, routingPreferences: routingPrefs, respond: { preview, _ in
             capturedModels.append(preview.model)
-            return preview.role == .challenger ? "Challenger critique." : "Primary architecture reply."
+            // A long primary reply must still fit the bounded second-opinion request.
+            return preview.role == .challenger ? "Challenger critique." : "Primary architecture reply." + String(repeating: "x", count: 20_000)
         })
         projects.open(repo)
         let pid = projects.project!.id
         check(projects.saveBrief("Prioritize security and simplicity.", for: pid))
         check(projects.pinFile(handoff, for: pid))
 
-        // Routine question routes to Fast; architectural question routes to Architect and recommends Second Opinion.
+        // Automatic role selection is off by default: the selected model answers every question.
+        check(!connection.autoRoleRouting)
+        projects.setComposer("Should I commit this typo fix?")
+        projects.prepare()
+        check(projects.preview?.model == archModel.id)
+        projects.preview = nil
+        connection.setAutoRoleRouting(true)
+
+        // With it on, a routine question routes to Fast; an architectural one routes to Architect and recommends Second Opinion.
         projects.setComposer("Should I commit this typo fix?")
         projects.prepare()
         check(projects.preview?.model == fastModel.id && projects.preview?.role == .fast)
@@ -464,7 +478,7 @@ private func shortTempDir(_ prefix: String) throws -> URL {
         check(projects.preview?.suggestSecondOpinion == true)
         projects.sendPreview()
         for _ in 0..<200 where projects.isThinking { await Task.yield() }
-        check(projects.discussion.messages.last?.text == "Primary architecture reply.")
+        check(projects.discussion.messages.last?.text.hasPrefix("Primary architecture reply.") == true)
         check(projects.discussion.messages.last?.suggestSecondOpinion == true)
 
         // Explicit 1-click Second Opinion calls Challenger
@@ -646,6 +660,189 @@ private func shortTempDir(_ prefix: String) throws -> URL {
         print("PASS: Projects multiple decisions, named projects, persistence, deletion, legacy migration, and scope review")
     }
 
+    @MainActor static func checkMemoryAndQuestionSets() async throws {
+        let root = try shortTempDir("maie-memory")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("projects.json")
+        let folder = root.appendingPathComponent("test-project")
+        try LocalStorage.directory(folder)
+        let connection = OpenAIConnection(loadSaved: false)
+        connection.route = .openAIAPI
+        connection.models = [ModelChoice(id: "test", name: "Synthetic")]
+        connection.selectedModel = "test"
+        let prefs = RoutingPreferenceStore(file: root.appendingPathComponent("routes.json"))
+        var calls = 0
+        let first = ProjectStore(connection: connection, file: file, routingPreferences: prefs) { _, _ in
+            calls += 1
+            return "Consider separating the scheduler."
+        }
+        first.open(folder)
+        let projectID = first.project!.id
+        first.setComposer("Explore scheduler boundaries later")
+        first.pasteCheckpoint("Private attachment scheduler")
+        first.requestSend()
+        first.sendPreview()
+        for _ in 0..<500 where first.isThinking { await Task.yield() }
+        first.setComposer("Unsent")
+        first.newDiscussion()
+        check(first.discussion.composer == "Unsent" && !first.discussion.messages.isEmpty)
+        first.setComposer("")
+        first.newDiscussion()
+        check(first.discussion.messages.isEmpty && first.project!.archives.count == 1)
+        let local = first.memory(for: projectID)
+        let archived = try local.messages(first.project!.archives[0])
+        check(archived.count == 2 && archived[0].checkpoint.contains("Private attachment"))
+        let knowledge = "## Active\nKeep ownership explicit.\n## Exploring\nDecouple routing.\n## Superseded\nOld strategy."
+        check(first.saveMemory(knowledge, replacing: "", recall: false, for: projectID))
+        let projects = ProjectStore(connection: connection, file: file, routingPreferences: prefs) { _, _ in
+            calls += 1
+            return "Reviewed."
+        }
+        let permission = try FileManager.default.attributesOfItem(atPath: local.document.path)[.posixPermissions] as? NSNumber
+        check(permission?.intValue == 0o600)
+        projects.setComposer("Explain the scheduler")
+        projects.prepare()
+        check(projects.preview?.context.contains("Explore scheduler") == false)
+        let revised = knowledge.replacingOccurrences(of: "ownership", with: "state")
+        check(projects.saveMemory(revised, replacing: knowledge, recall: true, for: projectID))
+        check(try local.messages(projects.project!.archives.last!).first?.text == knowledge)
+        projects.prepare()
+        let context = projects.preview!.context
+        check(context.contains("Explore scheduler") && context.contains("Decouple routing"))
+        check(!context.contains("Private attachment") && !context.contains("Old strategy") && !context.contains("ownership"))
+        let bolded = ProjectMemory.current("## **Active**\nKeep A.\n## **Superseded**\nOld B.\n## **Exploring**\nTry C.")
+        check(bolded.contains("Keep A.") && bolded.contains("Try C.") && !bolded.contains("Old B."))
+        let external = revised + "\n## Active\nExternal change"
+        try external.write(to: local.document, atomically: true, encoding: .utf8)
+        projects.sendPreview()
+        check(calls == 1 && !projects.isThinking && !projects.error.isEmpty)
+        check(!projects.saveMemory("Overwrite", replacing: revised, recall: true, for: projectID))
+        check(try local.read() == external)
+        projects.requestSend()
+        check(projects.previewNeedsConfirmation)
+        projects.sendPreview()
+        for _ in 0..<500 where projects.isThinking { await Task.yield() }
+        check(calls == 2 && projects.project!.messages.last?.memorySources?.contains("External change") == true)
+        check(projects.createProject(named: "Unrelated"))
+        projects.setComposer("Explain the scheduler")
+        projects.prepare()
+        check(projects.preview?.memoryContext == "")
+        projects.select(projectID)
+        print("PASS: Markdown, provenance, local recall, archive restart and external edits")
+
+        var requests: [ModelPreview] = []
+        let history = root.appendingPathComponent("history.json")
+        let session = SessionStore(connection: connection, historyURL: history,
+                                   persistDebounceMilliseconds: 0, routingPreferences: prefs) { preview, _ in
+            requests.append(preview)
+            if preview.action == .suggest { return #"{"kind":"proposal","text":"Only for Q2"}"# }
+            return "Joint recommendation"
+        }
+        session.projectMemoryProvider = { path, query in
+            guard let match = projects.projectMatching(folder: path) else { return "" }
+            return projects.memoryContext(for: match, query: query)
+        }
+        func ingest(_ toolID: String, _ handle: MockHookHandle) throws {
+            let questions: [[String: Any]] = (1...4).map { n in
+                ["question": "\(toolID) scheduler \(n)?", "multiSelect": n == 4,
+                 "options": [["label": "Option \(n)", "description": "Choice detail \(n)"],
+                             ["label": "Other", "description": "Alternative"]]]
+            }
+            let payload: [String: Any] = ["hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+                "session_id": "test-session", "tool_use_id": toolID, "cwd": folder.path,
+                "tool_input": ["questions": questions]]
+            let env = HookEnvelope(id: UUID(), runID: session.runID, pid: getpid(), created: Date(),
+                                   timeout: 600, payload: try JSONSerialization.data(withJSONObject: payload))
+            try session.ingest(env, handle: handle)
+            session.selectRequest(env.id)
+        }
+        func settle() async {
+            for _ in 0..<500 where !session.busySessionIDs.isEmpty { await Task.yield() }
+        }
+        let hook = MockHookHandle()
+        try ingest("first", hook)
+        session.setDraft("Page one draft")
+        session.moveQuestion(1)
+        session.requestModel(.discuss, starter: SessionStore.evaluateSetStarter)
+        check(session.preview?.memoryContext == "")
+        session.enableProjectDecisions(true)
+        session.requestModel(.discuss)
+        let payload = session.preview!.text
+        for n in 1...4 { check(payload.contains("first scheduler \(n)?") && payload.contains("Choice detail \(n)")) }
+        check(payload.contains("Q4 (multi-select)") && payload.contains("SELECTED QUESTION: Q2"))
+        check(!payload.contains("Page one draft") && payload.contains("Explore scheduler"))
+        session.sendPreview()
+        await settle()
+        check(requests.count == 1 && hook.decisions.isEmpty)
+        session.moveQuestion(1)
+        check(session.discussionMessages(for: session.activeRequest!).last?.text == "Joint recommendation")
+        session.moveQuestion(-1)
+        session.requestModel(.suggest)
+        await settle()
+        check(session.activeRequest?.proposal == "Only for Q2" && session.activeRequest?.draft == "")
+        session.moveQuestion(1)
+        session.setComposer("Compare again")
+        session.prepare(.discuss)
+        check(session.preview?.text.contains("Only for Q2") == false && session.activeRequest?.proposal == nil)
+        check(session.preview?.text.contains("[Shared set discussion while Q2 was selected]\nJoint recommendation") == true &&
+              session.preview?.text.contains("Earlier Claude question") == false)
+        session.moveQuestion(-1)
+        session.acceptProposal()
+        check(session.activeRequest?.draft == "Only for Q2")
+        try "## Active\nFresh guidance".write(to: local.document, atomically: true, encoding: .utf8)
+        session.requestSecondOpinion()
+        check(session.previewNeedsConfirmation && requests.count == 2)
+        session.sendPreview()
+        await settle()
+        check(requests.count == 3 && requests.last?.secondOpinion == true)
+        session.moveQuestion(1)
+        session.setDraft("Third")
+        session.moveQuestion(1)
+        session.setDraft("Fourth")
+        check(hook.decisions.isEmpty && session.canReviewAnswers && !session.canSubmit)
+        session.beginAnswerReview()
+        session.submit()
+        check(hook.decisions.first?.answers?["first scheduler 2?"] == "Only for Q2")
+        check(hook.decisions.first?.answers?["first scheduler 1?"] == "Page one draft")
+        session.handleReceipt(HookReceipt(id: session.activeRequest!.bridgeID, submitted: true))
+        try ingest("second", MockHookHandle())
+        check(session.discussionMessages(for: session.activeRequest!).isEmpty)
+        session.requestModel(.discuss, starter: SessionStore.evaluateSetStarter)
+        check(session.previewNeedsConfirmation && session.preview?.text.contains("Joint recommendation") == false)
+        check(requests.count == 3)
+        check(projects.removeProject(projectID))
+        check(!FileManager.default.fileExists(atPath: local.document.path))
+        check(!FileManager.default.fileExists(atPath: local.directory.path))
+        expectThrows("Archives must be removed with the project") { _ = try local.messages(first.project!.archives[0]) }
+        print("PASS: Four-question shared evaluation, isolated proposals, scope review and exact final answers")
+    }
+
+    @MainActor static func checkArchiveRollover() async throws {
+        let root = try shortTempDir("maie-roll")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("projects.json")
+        let old = (0..<100).map { ProjectMessage(role: "user", text: "Turn \($0)") }
+        let project = SavedProject(title: "Seed", messages: old)
+        try LocalStorage.write([project], to: file)
+        let connection = OpenAIConnection(loadSaved: false)
+        connection.route = .openAIAPI
+        connection.models = [ModelChoice(id: "test", name: "Synthetic")]
+        connection.selectedModel = "test"
+        let projects = ProjectStore(connection: connection, file: file,
+                                    routingPreferences: RoutingPreferenceStore(file: root.appendingPathComponent("routes"))) { _, _ in "Reply" }
+        projects.setComposer("Continue")
+        projects.requestSend()
+        check(projects.preview?.history.count == 12)
+        projects.sendPreview()
+        for _ in 0..<500 where projects.isThinking { await Task.yield() }
+        let persisted = try LocalStorage.read([SavedProject].self, at: file)[0]
+        check(persisted.messages.count == 12 && persisted.archives.count == 1)
+        let archived = try projects.memory(for: project.id).messages(persisted.archives[0])
+        check((archived + persisted.messages).prefix(100).map(\.id) == old.map(\.id))
+        check(persisted.messages.last?.text == "Reply")
+        print("PASS: Automatic rollover preserves earlier turns and active context")
+    }
+
     @MainActor static func checkSessionDebouncedPersistenceAndStreaming() async throws {
         let root = try shortTempDir("maie-sess")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -786,6 +983,18 @@ private func shortTempDir(_ prefix: String) throws -> URL {
         check(projects.project?.folder == nil)
         check(projects.linkFolder(repo, to: paesID))
         check(projects.projectMatching(folder: repo.path)?.id == paesID)
+        // Relinking a folder-named project keeps its visible name; rename is explicit.
+        let legacy = root.appendingPathComponent("legacy-name")
+        let trial = root.appendingPathComponent("trial-worktree")
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: trial, withIntermediateDirectories: true)
+        projects.open(legacy)
+        let legacyID = projects.project!.id
+        check(projects.project?.name == "legacy-name" && projects.linkFolder(trial, to: legacyID))
+        check(projects.project?.name == "legacy-name" && projects.projectMatching(folder: trial.path)?.id == legacyID)
+        check(projects.renameProject(legacyID, to: "  Trial  ") && projects.project?.name == "Trial")
+        check(!projects.renameProject(legacyID, to: " ") && projects.project?.name == "Trial")
+        projects.select(paesID)
         check(projects.saveDecision(title: "Transport", text: "Always use Unix sockets for local hooks.", for: paesID))
 
         // Restoring remembers last selected project

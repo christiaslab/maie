@@ -114,6 +114,7 @@ final class MainPresentation: ObservableObject {
     @Published var showsSessions = false
     @Published var showsConnection = false
     @Published var showsDecisions = false
+    @Published var memoryTarget: MemoryTarget?
     @Published var decisionsTab = 0
     @Published var briefDraft = ""
     @Published var showsContext = false
@@ -122,6 +123,7 @@ final class MainPresentation: ObservableObject {
     @Published var showsFullPayload = false
     @Published var showsNewProject = false
     @Published var newProjectName = ""
+    @Published var renamingProjectID: UUID?
     @Published var editDecision: DecisionEditTarget?
     @Published var confirmsRemoveProject = false
     @Published var confirmsDelete = false
@@ -152,10 +154,7 @@ struct MainView: View {
     /// or the project whose folder matches the active Claude session.
     private var currentProject: SavedProject? {
         if store.showsProjectDiscussion { return projects.project }
-        if let cwd = store.activeSession?.cwd, let matched = projects.projectMatching(folder: cwd) {
-            return matched
-        }
-        return projects.project
+        return store.activeRequest.flatMap { projects.projectMatching(folder: $0.cwd) }
     }
 
     /// Claude sessions belonging to the currently selected project folder (if any).
@@ -182,7 +181,7 @@ struct MainView: View {
             return project.name
         }
         if !store.showsProjectDiscussion, let session = store.activeSession {
-            if let cwd = session.cwd, let matched = projects.projectMatching(folder: cwd) {
+            if let matched = currentProject {
                 return matched.name
             }
             return store.sessionLabel(session)
@@ -199,7 +198,8 @@ struct MainView: View {
             header
             Rectangle().fill(theme.line).frame(height: 1)
 
-            if let notice = store.questionNotice, !isViewing(notice) {
+            if let notice = store.questionNotice, !isViewing(notice),
+               !store.showsProjectDiscussion || currentProjectLiveNotice?.id != notice.id {
                 globalNoticeBanner(notice)
             }
 
@@ -217,6 +217,7 @@ struct MainView: View {
                     onOpenClaudeQuestion: { notice in
                         _ = store.showPendingQuestion(notice)
                     },
+                    onRemember: { target in presentation.memoryTarget = target },
                     onEditDecision: { target in
                         presentation.editDecision = target
                     }
@@ -234,7 +235,7 @@ struct MainView: View {
 
             if !store.error.isEmpty {
                 HStack(alignment: .center, spacing: 10) {
-                    Text(store.error).font(.system(size: 11)).textSelection(.enabled)
+                    Text(store.error).font(.system(size: MaieType.small)).textSelection(.enabled)
                     Spacer()
                     if connection.needsReauth && connection.route == .chatGPTPlan {
                         Button("Sign in again") { Task { await connection.signIn() } }
@@ -289,17 +290,20 @@ struct MainView: View {
         }
         .onChange(of: presentation.showsPreview) { value in if !value { store.preview = nil } }
         .popover(isPresented: $presentation.showsPreview, arrowEdge: .trailing) { payloadPreview }
+        .sheet(item: $presentation.memoryTarget) { target in
+            ProjectMemoryView(store: projects, target: target)
+        }
         .sheet(item: $presentation.editDecision) { target in
             ProjectDecisionEditor(target: target, store: projects)
         }
-        .sheet(isPresented: $presentation.showsNewProject) { newProjectSheet }
+        .sheet(isPresented: $presentation.showsNewProject, onDismiss: { presentation.renamingProjectID = nil }) { newProjectSheet }
         .alert("Remove project?", isPresented: $presentation.confirmsRemoveProject) {
             Button("Remove", role: .destructive) {
                 if let id = projects.project?.id { _ = projects.removeProject(id) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removes \(projects.project?.name ?? "this project") and its Maie decisions and chat. Your local files are not touched.")
+            Text("Removes \(projects.project?.name ?? "this project") and its decisions, Memory.md, chats and archives. Linked folders and pinned files are kept.")
         }
         .alert("Delete this session?", isPresented: $presentation.confirmsDelete) {
             Button("Delete session", role: .destructive) {
@@ -351,7 +355,7 @@ struct MainView: View {
             .help(connection.needsReauth ? "Sign in again" : "Connection")
             .accessibilityLabel("Connection")
             .popover(isPresented: $presentation.showsConnection, arrowEdge: .bottom) {
-                ConnectionView(connection: connection, routingPreferences: store.routingPreferences)
+                ConnectionView(connection: connection)
                     .disabled(!store.busySessionIDs.isEmpty || projects.isThinking)
             }
         }
@@ -371,7 +375,7 @@ struct MainView: View {
             } label: {
                 HStack(spacing: 5) {
                     Circle().fill(theme.accent).frame(width: 6, height: 6)
-                    Text("Claude asking").font(.system(size: 11, weight: .medium))
+                    Text("Claude asking").font(.system(size: MaieType.small, weight: .medium)).fixedSize()
                 }
                 .padding(.horizontal, 9).padding(.vertical, 4)
                 .background(theme.accent.opacity(0.14), in: Capsule())
@@ -391,7 +395,7 @@ struct MainView: View {
             } label: {
                 HStack(spacing: 5) {
                     Circle().fill(theme.accent).frame(width: 6, height: 6)
-                    Text("\(pending.count) waiting").font(.system(size: 11, weight: .medium))
+                    Text("\(pending.count) waiting").font(.system(size: MaieType.small, weight: .medium))
                 }
                 .padding(.horizontal, 9).padding(.vertical, 4)
                 .background(theme.accent.opacity(0.14), in: Capsule())
@@ -411,7 +415,7 @@ struct MainView: View {
             Button { store.dismissQuestionNotice() } label: { Image(systemName: "xmark") }
                 .help("Dismiss")
         }
-        .font(.system(size: 11)).buttonStyle(.plain)
+        .font(.system(size: MaieType.small)).buttonStyle(.plain)
         .readingColumn().padding(.vertical, 9).background(theme.accent.opacity(0.08))
         .transition(.opacity.combined(with: .move(edge: .top)))
     }
@@ -440,44 +444,55 @@ struct MainView: View {
                 }
                 .padding(2)
                 .background(theme.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
-            } else if !store.showsProjectDiscussion, let cwd = store.activeSession?.cwd {
+            } else if !store.showsProjectDiscussion, let cwd = store.activeRequest?.cwd {
                 // Claude-only folder: one click promotes it to a Project so the user can chat or save decisions.
                 Button("Open Chat") {
                     projects.open(URL(fileURLWithPath: cwd))
                     store.showsProjectDiscussion = true
                 }
-                .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(theme.accent)
+                .buttonStyle(.plain).font(.system(size: MaieType.small)).foregroundStyle(theme.accent)
             }
 
             if let project = currentProject {
-                Button {
-                    presentation.briefDraft = project.brief
-                    presentation.showsDecisions.toggle()
-                } label: {
-                    let included = projects.includedDecisions(for: project).count
-                    let total = project.decisions.count
-                    let hasBrief = !project.brief.isEmpty || !project.pinnedFiles.isEmpty
-                    let label = total > 0 ? "Brief & Decisions · \(included)" : (hasBrief ? "Brief · active" : "Brief & Decisions")
-                    Text(label)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle((total > 0 || hasBrief) ? theme.ink : theme.muted)
-                }
-                .buttonStyle(.plain)
-                .popover(isPresented: $presentation.showsDecisions, arrowEdge: .bottom) {
-                    decisionsPopover(project)
+                Button("Memory") {
+                    projects.select(project.id)
+                    projects.error = ""
+                    presentation.memoryTarget = MemoryTarget(project: project)
+                }.buttonStyle(.plain).font(.system(size: MaieType.small, weight: .medium)).foregroundStyle(theme.accent)
+                    .disabled(projects.isThinking)
+                // Memory replaces the brief and decisions; the editor stays only for projects that still have them.
+                if !project.brief.isEmpty || !project.pinnedFiles.isEmpty || !project.decisions.isEmpty {
+                    Button {
+                        projects.select(project.id)
+                        presentation.briefDraft = project.brief
+                        presentation.showsDecisions.toggle()
+                    } label: {
+                        let included = projects.includedDecisions(for: project).count
+                        let total = project.decisions.count
+                        let hasBrief = !project.brief.isEmpty || !project.pinnedFiles.isEmpty
+                        Image(systemName: "doc.text")
+                            .accessibilityLabel("Brief and decisions")
+                            .help("Brief and decisions (\(included) included)")
+                            .foregroundStyle((total > 0 || hasBrief) ? theme.ink : theme.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .popover(isPresented: $presentation.showsDecisions, arrowEdge: .bottom) {
+                        decisionsPopover(project)
+                    }
                 }
             }
 
             if store.showsProjectDiscussion && projects.discussion.hasContent {
                 Button("New chat") { projects.newDiscussion() }
-                    .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(theme.muted)
-                    .help("Clear this chat (⌘N)")
+                    .disabled(projects.isThinking || projects.discussion.messages.isEmpty)
+                    .buttonStyle(.plain).font(.system(size: MaieType.small)).foregroundStyle(theme.muted)
+                    .help("Archive this chat (⌘N)")
             } else if !store.showsProjectDiscussion {
                 Button { presentation.showsSessions.toggle() } label: {
                     HStack(spacing: 3) {
                         Text("Sessions")
-                        Image(systemName: "chevron.down").font(.system(size: 8))
-                    }.font(.system(size: 11)).foregroundStyle(theme.muted)
+                        Image(systemName: "chevron.down").font(.system(size: MaieType.caption))
+                    }.font(.system(size: MaieType.small)).foregroundStyle(theme.muted)
                 }
                 .buttonStyle(.plain)
                 .popover(isPresented: $presentation.showsSessions) { sessionsPopover }
@@ -489,7 +504,7 @@ struct MainView: View {
     private func subModeButton(_ title: String, active: Bool, dot: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
-                Text(title).font(.system(size: 11, weight: active ? .semibold : .regular))
+                Text(title).font(.system(size: MaieType.small, weight: active ? .semibold : .regular))
                 if dot { Circle().fill(theme.accent).frame(width: 5, height: 5) }
             }
             .padding(.horizontal, 8).padding(.vertical, 3)
@@ -545,17 +560,24 @@ struct MainView: View {
                 presentation.showsNewProject = true
             }
             Button("Add Folder…", action: chooseFolderToAdd)
-            if let project = projects.project, store.showsProjectDiscussion, project.folder == nil {
-                Button("Link Local Folder…") { chooseFolderToLink(to: project.id) }
+            if let project = projects.project, store.showsProjectDiscussion {
+                Button("Rename Project…") {
+                    presentation.newProjectName = project.name
+                    presentation.renamingProjectID = project.id
+                    presentation.showsNewProject = true
+                }
+                Button(project.folder == nil ? "Link Local Folder…" : "Change Linked Folder…") {
+                    chooseFolderToLink(to: project.id)
+                }
             }
             if store.showsProjectDiscussion && projects.project != nil {
                 Divider()
                 Button("Remove Project…", role: .destructive) { presentation.confirmsRemoveProject = true }
             }
         } label: {
-            Text(workspaceTitle).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            Text(workspaceTitle).font(.system(size: MaieType.text, weight: .semibold)).lineLimit(1)
         }
-        .menuStyle(.borderlessButton).fixedSize()
+        .menuStyle(.borderlessButton).frame(maxWidth: 180, alignment: .leading)
         .help(currentProject?.folder ?? workspaceTitle)
     }
 
@@ -564,7 +586,7 @@ struct MainView: View {
             Spacer()
             Text("Room to think.").font(.system(size: 28, design: .serif))
             Text("Create a project for notes and decisions, or open a local folder to pair with Claude Code.")
-                .font(.system(size: 13)).foregroundStyle(theme.muted)
+                .font(.system(size: MaieType.body)).foregroundStyle(theme.muted)
             HStack(spacing: 10) {
                 Button("New Project…") {
                     presentation.newProjectName = ""
@@ -584,7 +606,7 @@ struct MainView: View {
                 Link("Manage usage", destination: url)
             }
         }
-        .font(.system(size: 10)).foregroundStyle(theme.muted)
+        .font(.system(size: MaieType.caption)).foregroundStyle(theme.muted)
         .padding(.top, compact ? 5 : 10).padding(.bottom, compact ? 7 : 10)
     }
 
@@ -592,16 +614,18 @@ struct MainView: View {
 
     private var newProjectSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("New Project").font(.system(size: 20, design: .serif))
-            Text("Give your project a name. You can link a local folder later if you want.")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
+            let renaming = presentation.renamingProjectID != nil
+            Text(renaming ? "Rename Project" : "New Project").font(.system(size: 20, design: .serif))
+            Text(renaming ? "The linked folder, memory and chats stay the same." :
+                 "Give your project a name. You can link a local folder later if you want.")
+                .font(.system(size: MaieType.text)).foregroundStyle(.secondary)
             TextField("Project name (e.g. PAES)", text: $presentation.newProjectName)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { createNamedProject() }
             HStack {
                 Spacer()
                 Button("Cancel") { presentation.showsNewProject = false }.keyboardShortcut(.cancelAction)
-                Button("Create") { createNamedProject() }
+                Button(renaming ? "Rename" : "Create") { createNamedProject() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(presentation.newProjectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -610,6 +634,10 @@ struct MainView: View {
     }
 
     private func createNamedProject() {
+        if let id = presentation.renamingProjectID {
+            if projects.renameProject(id, to: presentation.newProjectName) { presentation.showsNewProject = false }
+            return
+        }
         if projects.createProject(named: presentation.newProjectName) {
             presentation.newProjectName = ""
             presentation.showsNewProject = false
@@ -669,7 +697,7 @@ struct MainView: View {
                 }
                 if project.decisions.isEmpty {
                     Text("Save key decisions and why you made them so Maie remembers them across chats.")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .font(.system(size: MaieType.text)).foregroundStyle(.secondary)
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
@@ -680,17 +708,17 @@ struct MainView: View {
                                             get: { projects.isDecisionIncluded(decision.id) },
                                             set: { projects.setDecisionIncluded(decision.id, included: $0) }
                                         )) {
-                                            Text(decision.displayTitle).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                                        }.toggleStyle(.switch).controlSize(.mini).disabled(projects.isThinking)
+                                            Text(decision.displayTitle).font(.system(size: MaieType.text, weight: .medium)).lineLimit(1)
+                                        }.toggleStyle(.switch).controlSize(.small).disabled(projects.isThinking)
                                         Spacer()
                                         Button("Edit") {
                                             projects.error = ""
                                             presentation.showsDecisions = false
                                             presentation.editDecision = DecisionEditTarget(project: project, existingID: decision.id,
                                                 title: decision.title, text: decision.text)
-                                        }.buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(.secondary)
+                                        }.buttonStyle(.plain).font(.system(size: MaieType.caption)).foregroundStyle(.secondary)
                                     }
-                                    Text(decision.text).font(.system(size: 11)).foregroundStyle(.secondary)
+                                    Text(decision.text).font(.system(size: MaieType.small)).foregroundStyle(.secondary)
                                         .lineLimit(3).textSelection(.enabled)
                                 }
                                 if decision.id != project.decisions.last?.id { Divider() }
@@ -698,19 +726,12 @@ struct MainView: View {
                         }
                     }.frame(maxHeight: 220)
                 }
-                if store.showsProjectDiscussion && !projects.discussion.messages.isEmpty {
-                    Divider()
-                    Button("Suggest decision from chat") {
-                        presentation.showsDecisions = false
-                        projects.suggestDecisionFromDiscussion()
-                    }.disabled(projects.isThinking || connection.busy || !store.busySessionIDs.isEmpty)
-                }
             } else {
                 Text("Architecture Brief").font(.system(size: 18, design: .serif))
                 Text("Paste architecture principles or roadmap notes. Kept locally and shared when active.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .font(.system(size: MaieType.small)).foregroundStyle(.secondary)
                 TextEditor(text: $presentation.briefDraft)
-                    .font(.system(size: 12)).frame(height: 130)
+                    .font(.system(size: MaieType.text)).frame(height: 130)
                     .border(.secondary.opacity(0.25))
                 HStack {
                     Spacer()
@@ -722,7 +743,7 @@ struct MainView: View {
                 Divider()
                 HStack {
                     Text("Pinned .md docs (\(project.pinnedFiles.count)/\(ProjectStore.maxPinnedFiles))")
-                        .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        .font(.system(size: MaieType.small, weight: .medium)).foregroundStyle(.secondary)
                     Spacer()
                     Button("+ Pin file…") { chooseFileToPin(to: project.id) }
                         .controlSize(.small)
@@ -732,22 +753,22 @@ struct MainView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(project.pinnedFiles, id: \.self) { path in
                             HStack(spacing: 6) {
-                                Image(systemName: "doc.text").font(.system(size: 10)).foregroundStyle(.secondary)
+                                Image(systemName: "doc.text").font(.system(size: MaieType.caption)).foregroundStyle(.secondary)
                                 Text(URL(fileURLWithPath: path).lastPathComponent)
-                                    .font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
+                                    .font(.system(size: MaieType.small)).lineLimit(1).truncationMode(.middle)
                                     .help(path)
                                 Spacer()
                                 Button {
                                     _ = projects.unpinFile(path, for: project.id)
                                 } label: {
-                                    Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(.secondary)
+                                    Image(systemName: "xmark.circle.fill").font(.system(size: MaieType.small)).foregroundStyle(.secondary)
                                 }.buttonStyle(.plain)
                             }
                         }
                     }
                 }
             }
-        }.font(.system(size: 12)).padding(18).frame(width: 360)
+        }.font(.system(size: MaieType.text)).padding(18).frame(width: 360)
     }
 
     private func chooseFileToPin(to projectID: UUID) {
@@ -770,22 +791,31 @@ struct MainView: View {
     private func claudeSubheader(_ request: SavedRequest, session: SavedSession) -> some View {
         HStack(spacing: 8) {
             if let index = request.questionIndex, let count = request.questionCount {
-                Text("\(index + 1) / \(count)")
-                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(theme.accent)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(theme.accent.opacity(0.12), in: Capsule())
+                Menu {
+                    ForEach(store.activeGroup) { item in
+                        Button {
+                            store.selectRequest(item.id)
+                        } label: {
+                            let name = "Q\((item.questionIndex ?? 0) + 1)  \(String(item.question.prefix(80)))"
+                            if item.hasAnswer { Label(name, systemImage: "checkmark") }
+                            else { Text(name) }
+                        }
+                    }
+                } label: {
+                    Text("Q\(index + 1) / \(count)").font(.system(size: MaieType.small, weight: .semibold))
+                }.menuStyle(.borderlessButton).fixedSize().help("Jump to a question")
             }
-            Text(statusText(request.status)).font(.system(size: 11)).foregroundStyle(theme.muted)
+            Text(statusText(request.status)).font(.system(size: MaieType.small)).foregroundStyle(theme.muted)
             Text("·").foregroundStyle(theme.muted)
             Button("Details") { presentation.showsDetails.toggle() }
-                .font(.system(size: 11)).buttonStyle(.plain).foregroundStyle(theme.muted)
+                .font(.system(size: MaieType.small)).buttonStyle(.plain).foregroundStyle(theme.muted)
                 .popover(isPresented: $presentation.showsDetails) { requestDetails(request, session: session) }
             Spacer()
             if request.status == .waiting {
                 TimelineView(.periodic(from: .now, by: 1)) { timeline in
                     let remaining = max(0, Int(request.expiresAt.timeIntervalSince(timeline.date)))
                     Text("\(remaining / 60):\(String(format: "%02d", remaining % 60)) left")
-                        .font(.system(size: 10).monospacedDigit()).foregroundStyle(theme.muted)
+                        .font(.system(size: MaieType.caption).monospacedDigit()).foregroundStyle(theme.muted)
                 }
             }
         }.readingColumn().padding(.top, 10).padding(.bottom, 6)
@@ -795,15 +825,15 @@ struct MainView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Details").font(.system(size: 19, design: .serif))
-                Text("Folder").font(.system(size: 11, weight: .medium))
+                Text("Folder").font(.system(size: MaieType.small, weight: .medium))
                 Text(request.cwd).textSelection(.enabled)
-                Text("Session ID").font(.system(size: 11, weight: .medium))
+                Text("Session ID").font(.system(size: MaieType.small, weight: .medium))
                 Text(session.id).textSelection(.enabled)
-                Text("Request ID").font(.system(size: 11, weight: .medium))
+                Text("Request ID").font(.system(size: MaieType.small, weight: .medium))
                 Text(request.toolUseID).textSelection(.enabled)
                 Text("Received \(request.created.formatted())")
                 Text("Deadline \(request.expiresAt.formatted())")
-            }.font(.system(size: 12)).padding(20)
+            }.font(.system(size: MaieType.text)).padding(20)
         }.frame(width: 340, height: 320)
     }
 
@@ -815,17 +845,17 @@ struct MainView: View {
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     VStack(alignment: .leading, spacing: 8) {
                         Text(request.allowsMultiple ? "Choose one or more, or write your own answer." : "Choose an option or write your own answer.")
-                            .font(.system(size: 11)).foregroundStyle(theme.muted)
+                            .font(.system(size: MaieType.small)).foregroundStyle(theme.muted)
                         ForEach(request.options) { option in
                             Button { store.choose(option) } label: {
                                 let selected = request.selectedOptions?.contains(option.title) == true
                                 HStack(alignment: .top, spacing: 9) {
                                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 13)).foregroundStyle(selected ? theme.accent : theme.muted)
+                                        .font(.system(size: MaieType.body)).foregroundStyle(selected ? theme.accent : theme.muted)
                                         .padding(.top, 1)
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(option.title).font(.system(size: 12, weight: .medium))
-                                        Text(option.detail).font(.system(size: 11)).foregroundStyle(theme.muted)
+                                        Text(option.title).font(.system(size: MaieType.text, weight: .medium))
+                                        Text(option.detail).font(.system(size: MaieType.small)).foregroundStyle(theme.muted)
                                     }.frame(maxWidth: .infinity, alignment: .leading)
                                 }
                                 .padding(10)
@@ -839,15 +869,15 @@ struct MainView: View {
                     if presentation.discussionOpen { discussion(session, request: request) }
                     if let proposal = request.proposal {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("Proposed answer").font(.system(size: 11, weight: .medium)).foregroundStyle(theme.accent)
-                            Text(proposal).font(.system(size: 13)).textSelection(.enabled)
+                            Text("Proposed answer").font(.system(size: MaieType.small, weight: .medium)).foregroundStyle(theme.accent)
+                            Text(proposal).font(.system(size: MaieType.body)).textSelection(.enabled)
                             HStack(spacing: 10) {
                                 Button("Use in draft") { store.acceptProposal() }
                                     .buttonStyle(.borderedProminent).controlSize(.small)
                                     .disabled(request.status == .submitted || request.status == .sending)
                                 Button("Dismiss") { store.discardProposal() }
                                     .buttonStyle(.plain).foregroundStyle(theme.muted)
-                            }.font(.system(size: 11))
+                            }.font(.system(size: MaieType.small))
                         }
                         .padding(12)
                         .background(theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
@@ -856,7 +886,7 @@ struct MainView: View {
                     }
                     ConversationEnd(state: ConversationScrollState(requestID: request.id,
                         messageCount: store.discussionMessages(for: request).count,
-                        streamingLength: store.streamingReplies[request.id]?.count ?? 0,
+                        streamingLength: store.discussionStream?.count ?? 0,
                         proposal: request.proposal,
                         isThinking: store.isThinking(request.id),
                         isExpanded: presentation.discussionOpen, isWaiting: request.status == .waiting,
@@ -871,12 +901,12 @@ struct MainView: View {
                     presentation.discussionOpen.toggle(); resize(presentation.discussionOpen)
                 } label: {
                     Label(presentation.discussionOpen ? "Collapse" : "Discuss ⌘J", systemImage: "bubble.left")
-                        .font(.system(size: 12)).foregroundStyle(theme.muted)
+                        .font(.system(size: MaieType.text)).foregroundStyle(theme.muted)
                 }.buttonStyle(.plain)
                 Spacer()
                 if store.activeGroup.count > 1 {
                     Button("Previous") { store.moveQuestion(-1) }
-                        .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(theme.muted)
+                        .buttonStyle(.plain).font(.system(size: MaieType.text)).foregroundStyle(theme.muted)
                         .disabled(request.questionIndex == 0)
                     let last = request.questionIndex == store.activeGroup.count - 1
                     primaryAction(last ? "Review answers" : "Next", enabled: !last || store.canReviewAnswers) {
@@ -893,7 +923,7 @@ struct MainView: View {
 
     private func primaryAction(_ title: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(enabled ? theme.paper : theme.muted)
+            Text(title).font(.system(size: MaieType.text, weight: .medium)).foregroundStyle(enabled ? theme.paper : theme.muted)
                 .padding(.horizontal, 14).padding(.vertical, compact ? 8 : 10)
                 .background(enabled ? theme.accent : theme.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
         }.buttonStyle(.plain).disabled(!enabled)
@@ -905,16 +935,16 @@ struct MainView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     Text("Your answers").font(.system(size: 22, design: .serif))
                     Text("Review all answers before sending them together.")
-                        .font(.system(size: 12)).foregroundStyle(theme.muted)
+                        .font(.system(size: MaieType.text)).foregroundStyle(theme.muted)
                     ForEach(store.activeGroup) { saved in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(alignment: .top) {
-                                Text(saved.question).font(.system(size: 13, weight: .medium))
+                                Text(saved.question).font(.system(size: MaieType.body, weight: .medium))
                                 Spacer()
                                 Button("Edit") { store.selectRequest(saved.id) }
-                                    .font(.system(size: 11)).buttonStyle(.plain).foregroundStyle(theme.accent)
+                                    .font(.system(size: MaieType.small)).buttonStyle(.plain).foregroundStyle(theme.accent)
                             }
-                            Text(saved.draft).font(.system(size: 13)).lineSpacing(3).textSelection(.enabled)
+                            Text(saved.draft).font(.system(size: MaieType.body)).lineSpacing(3).textSelection(.enabled)
                             Rectangle().fill(theme.line).frame(height: 1).padding(.top, 8)
                         }
                     }
@@ -924,31 +954,33 @@ struct MainView: View {
                 Button("Back") { store.endAnswerReview() }.buttonStyle(.plain)
                 Spacer()
                 primaryAction("Send to Claude", enabled: store.canSubmit) { store.submit() }
-            }.font(.system(size: 12)).readingColumn().padding(.top, 12)
+            }.font(.system(size: MaieType.text)).readingColumn().padding(.top, 12)
         }
     }
 
     private func contextControls(_ session: SavedSession) -> some View {
         let matchingDecisions = store.matchingProjectDecisions(for: session)
         let hasBrief = !store.matchingProjectBrief(for: session).isEmpty
+        let hasMemory = store.hasProjectMemory(session)
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Toggle("Include Claude history", isOn: Binding(get: { session.contextEnabled }, set: store.enableContext))
-                    .toggleStyle(.switch).controlSize(.mini).font(.system(size: 11))
+                    .toggleStyle(.switch).controlSize(.small).font(.system(size: MaieType.small))
                     .help("Add a limited excerpt from this Claude session")
                 Spacer()
-                Button("View") { presentation.showsContext = true }.font(.system(size: 10)).buttonStyle(.plain).foregroundStyle(theme.muted)
+                Button("View") { presentation.showsContext = true }.font(.system(size: MaieType.caption)).buttonStyle(.plain).foregroundStyle(theme.muted)
                     .popover(isPresented: $presentation.showsContext) { contextPopover }
             }
-            if hasBrief || !matchingDecisions.isEmpty {
+            if hasBrief || hasMemory || !matchingDecisions.isEmpty {
                 let parts = [
+                    hasMemory ? "Memory" : nil,
                     hasBrief ? "Brief" : nil,
                     matchingDecisions.isEmpty ? nil : "\(matchingDecisions.count) decision\(matchingDecisions.count == 1 ? "" : "s")"
                 ].compactMap { $0 }.joined(separator: " · ")
                 Toggle("Include project context (\(parts))",
                        isOn: Binding(get: { session.includesProjectDecisions }, set: store.enableProjectDecisions))
-                    .toggleStyle(.switch).controlSize(.mini).font(.system(size: 11))
-                    .help("Include this project's architecture brief and saved decisions when asking Maie")
+                    .toggleStyle(.switch).controlSize(.small).font(.system(size: MaieType.small))
+                    .help("Include this project's memory, architecture brief and saved decisions when asking Maie")
             }
         }
     }
@@ -959,14 +991,14 @@ struct MainView: View {
                 Text("Claude history").font(.system(size: 19, design: .serif))
                 Text("A limited excerpt from this session. Project files are not included.")
                 if let context = store.activeRequest?.context, store.activeSession?.contextEnabled == true {
-                    Text(context.source).font(.system(size: 10)).textSelection(.enabled)
-                    Text("Captured \(context.captured.formatted())").font(.system(size: 10))
-                    if let modified = context.modified { Text("Modified \(modified.formatted())").font(.system(size: 10)) }
+                    Text(context.source).font(.system(size: MaieType.caption)).textSelection(.enabled)
+                    Text("Captured \(context.captured.formatted())").font(.system(size: MaieType.caption))
+                    if let modified = context.modified { Text("Modified \(modified.formatted())").font(.system(size: MaieType.caption)) }
                     Text(context.note)
                     Text(context.text.isEmpty ? "No extra context included." : context.text).textSelection(.enabled)
                     Button("Refresh") { store.refreshContext() }
                 } else { Text("Claude history is off.") }
-            }.font(.system(size: 12)).padding(20)
+            }.font(.system(size: MaieType.text)).padding(20)
         }.frame(width: 360, height: 400)
     }
 
@@ -976,16 +1008,13 @@ struct MainView: View {
             Rectangle().fill(theme.line).frame(height: 1)
             if messages.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Ask Maie about these options").font(.system(size: 14, design: .serif))
+                    Text(request.groupID == nil ? "Ask Maie about these options" : "Discuss all questions together").font(.system(size: 14, design: .serif))
                     HStack(spacing: 10) {
-                        Button("Evaluate options") {
-                            store.requestModel(.discuss, starter: SessionStore.evaluateStarter)
+                        Button(request.groupID == nil ? "Evaluate options" : "Evaluate all questions") {
+                            let starter = request.groupID == nil ? SessionStore.evaluateStarter : SessionStore.evaluateSetStarter
+                            store.requestModel(.discuss, starter: starter)
                         }
                         .buttonStyle(.borderedProminent).controlSize(.small)
-                        Button("Explain simply") {
-                            store.requestModel(.discuss, starter: "I do not understand these options. Please explain them simply.")
-                        }
-                        .buttonStyle(.plain).font(.system(size: 11, weight: .medium)).foregroundStyle(theme.accent)
                     }
                 }
             }
@@ -1002,24 +1031,36 @@ struct MainView: View {
                         if message.requestID != store.activeRequestID,
                            let index = session.discussionMessages.firstIndex(where: { $0.id == message.id }),
                            index == 0 || session.discussionMessages[index - 1].requestID != message.requestID {
-                            Text("· earlier question")
+                            Text(request.groupID == nil ? "· earlier question" : "· shared discussion")
                         }
                         Spacer()
+                        if let project = currentProject {
+                            let suggestion = ProjectMemory.candidate(message.text)
+                            QuietAction(always: suggestion != nil) {
+                                Button(suggestion == nil ? "Remember…" : "Review memory suggestion…") {
+                                    projects.select(project.id)
+                                    projects.error = ""
+                                    let source = "Claude discussion · \(message.role) · \(message.created.ISO8601Format()) · \(message.id.uuidString.prefix(8))"
+                                    presentation.memoryTarget = MemoryTarget(project: project, excerpt: source + "\n" + (suggestion ?? message.text))
+                                }.buttonStyle(.plain).foregroundStyle(theme.muted).disabled(projects.isThinking)
+                            }
+                        }
                         if message.role != "user" {
                             Button {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(message.text, forType: .string)
                             } label: {
-                                Image(systemName: "doc.on.doc").font(.system(size: 10))
+                                Image(systemName: "doc.on.doc").font(.system(size: MaieType.caption))
                             }.buttonStyle(.plain).foregroundStyle(theme.muted).help("Copy reply")
                         }
-                    }.font(.system(size: 10, weight: .medium)).foregroundStyle(message.role == "user" ? theme.muted : theme.accent)
+                    }.font(.system(size: MaieType.caption, weight: .medium)).foregroundStyle(message.role == "user" ? theme.muted : theme.accent)
                     if message.role == "user" {
-                        Text(message.text).font(.system(size: 13)).lineSpacing(4)
+                        Text(message.text).font(.system(size: MaieType.body)).lineSpacing(4)
                             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     } else {
                         MarkdownView(source: message.text)
                     }
+                    if let sources = message.memorySources { MemorySources(text: sources) }
                     if message.id == messages.last?.id &&
                         message.role == "assistant" &&
                         message.isSecondOpinion != true &&
@@ -1030,9 +1071,9 @@ struct MainView: View {
                         let challengerName = connection.modelName(for: connection.modelID(for: .challenger))
                         Button { store.requestSecondOpinion() } label: {
                             HStack(spacing: 5) {
-                                Image(systemName: "arrow.triangle.branch").font(.system(size: 10))
+                                Image(systemName: "arrow.triangle.branch").font(.system(size: MaieType.caption))
                                 Text(recommended ? "Second opinion recommended" : "Second opinion")
-                                    .font(.system(size: 11, weight: recommended ? .medium : .regular))
+                                    .font(.system(size: MaieType.small, weight: recommended ? .medium : .regular))
                             }
                             .padding(.horizontal, 9).padding(.vertical, 4)
                             .background(recommended ? theme.accent.opacity(0.14) : theme.surface, in: Capsule())
@@ -1040,28 +1081,30 @@ struct MainView: View {
                             .foregroundStyle(recommended ? theme.accent : theme.muted)
                         }
                         .buttonStyle(.plain)
-                        .help("Ask \(challengerName) for an independent critique")
+                        .help("Ask \(challengerName) · \(connection.usageLabel(for: connection.modelID(for: .challenger)))")
                         .padding(.top, 4)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(message.role == "user" ? 12 : 0)
                 .background(message.role == "user" ? theme.surface : .clear, in: RoundedRectangle(cornerRadius: 12))
+                .contentShape(Rectangle())
+                .modifier(RevealsQuietActionsOnHover())
                 .id(message.id)
             }
             if store.busySessionIDs.contains(session.id) {
                 VStack(alignment: .leading, spacing: 8) {
-                    if let streaming = store.streamingReplies[request.id], !streaming.isEmpty {
-                        Text("maie").font(.system(size: 10, weight: .medium)).foregroundStyle(theme.accent)
+                    if let streaming = store.discussionStream, !streaming.isEmpty {
+                        Text("maie").font(.system(size: MaieType.caption, weight: .medium)).foregroundStyle(theme.accent)
                         MarkdownView(source: streaming)
                     }
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text(store.isThinking(request.id)
-                             ? (store.streamingReplies[request.id]?.isEmpty == false ? "Replying…" : "Thinking…")
-                             : "Replying to another question…").font(.system(size: 11)).foregroundStyle(theme.muted)
+                        Text(store.activeGroup.contains { store.isThinking($0.id) }
+                             ? (store.discussionStream?.isEmpty == false ? "Replying…" : "Thinking…")
+                             : "Replying to another question…").font(.system(size: MaieType.small)).foregroundStyle(theme.muted)
                         Button("Stop") { store.stopResponse() }
-                            .font(.system(size: 11)).buttonStyle(.plain).foregroundStyle(theme.accent)
+                            .font(.system(size: MaieType.small)).buttonStyle(.plain).foregroundStyle(theme.accent)
                     }
                 }
             }
@@ -1082,11 +1125,11 @@ struct MainView: View {
             }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Ask Maie…", text: Binding(get: { store.activeRequest?.composer ?? "" }, set: store.setComposer), axis: .vertical)
-                    .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(compact ? 1...2 : 1...3).focused($focus, equals: .discussion)
+                    .textFieldStyle(.plain).font(.system(size: MaieType.body)).lineLimit(compact ? 1...2 : 1...3).focused($focus, equals: .discussion)
                     .accessibilityLabel("Ask Maie")
                     .onSubmit { store.requestModel(.discuss) }
                 Button { store.requestModel(.discuss) } label: {
-                    Image(systemName: "arrow.up").font(.system(size: 12, weight: .semibold))
+                    Image(systemName: "arrow.up").font(.system(size: MaieType.text, weight: .semibold))
                         .foregroundStyle(canSend ? theme.paper : theme.muted)
                         .frame(width: 26, height: 26)
                         .background(canSend ? theme.accent : theme.ink.opacity(0.08), in: Circle())
@@ -1101,10 +1144,15 @@ struct MainView: View {
         .overlay(alignment: .top) { Rectangle().fill(theme.line).frame(height: 1) }
     }
 
+    /// An empty, unfocused answer takes one line so the discussion keeps the room.
+    private func draftExpanded(_ request: SavedRequest) -> Bool {
+        focus == .draft || !request.draft.isEmpty
+    }
+
     private func draftEditor(_ request: SavedRequest, session: SavedSession) -> some View {
         VStack(alignment: .leading, spacing: compact ? 5 : 8) {
             HStack {
-                Text("Your answer").font(.system(size: 11, weight: .medium))
+                Text("Your answer").font(.system(size: MaieType.small, weight: .medium))
                 if request.canRestoreDraft && request.status != .submitted && request.status != .sending {
                     Button("Restore text") { store.restoreRetainedDraft() }
                         .foregroundStyle(theme.accent)
@@ -1113,19 +1161,19 @@ struct MainView: View {
                 Button("Suggest answer") { store.requestModel(.suggest) }
                     .foregroundStyle(theme.accent)
                     .disabled((request.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.discussionMessages(for: request).isEmpty) || connection.busy || store.busySessionIDs.contains(session.id))
-            }.font(.system(size: 10)).buttonStyle(.plain)
+            }.font(.system(size: MaieType.caption)).buttonStyle(.plain)
             TextEditor(text: Binding(get: { store.activeRequest?.draft ?? "" }, set: store.setDraft))
-                .font(.system(size: 13)).lineSpacing(3).scrollContentBackground(.hidden).focused($focus, equals: .draft)
+                .font(.system(size: MaieType.body)).lineSpacing(3).scrollContentBackground(.hidden).focused($focus, equals: .draft)
                 .accessibilityLabel("Editable draft final answer to Claude")
-                .padding(compact ? 5 : 7).frame(height: compact ? 48 : 84)
+                .padding(compact ? 5 : 7).frame(height: draftExpanded(request) ? (compact ? 48 : 84) : 34)
                 .background(theme.surface, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.line, lineWidth: 1))
                 .disabled(request.status == .submitted || request.status == .sending)
             if request.status == .inactive || request.status == .cancelled {
                 Text("Draft saved · this question is no longer active")
-                    .font(.system(size: 10)).foregroundStyle(theme.muted)
+                    .font(.system(size: MaieType.caption)).foregroundStyle(theme.muted)
             } else if request.draft.utf8.count > 8_192 {
-                Text("Draft is too long to send (8 KiB limit).").font(.system(size: 10)).foregroundStyle(.orange)
+                Text("Draft is too long to send (8 KiB limit).").font(.system(size: MaieType.caption)).foregroundStyle(.orange)
             }
         }
         .readingColumn().padding(.top, compact ? 8 : 10).padding(.bottom, compact ? 6 : 9)
@@ -1147,7 +1195,7 @@ struct MainView: View {
                                 }
                             }
                         }
-                        .buttonStyle(.plain).font(.system(size: 12, weight: .medium))
+                        .buttonStyle(.plain).font(.system(size: MaieType.text, weight: .medium))
                         ForEach(session.requests) { request in
                             Button {
                                 store.selectSession(session.id); store.selectRequest(request.id); presentation.showsSessions = false
@@ -1155,7 +1203,7 @@ struct MainView: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(request.questionCount.map { "Question \((request.questionIndex ?? 0) + 1) of \($0) · \(request.question)" } ?? request.question).lineLimit(2)
                                     Text("\(request.created.formatted(date: .abbreviated, time: .shortened)) · \(statusText(request.status))").foregroundStyle(.secondary)
-                                }.font(.system(size: 11)).padding(6)
+                                }.font(.system(size: MaieType.small)).padding(6)
                             }.buttonStyle(.plain)
                         }
                     }
@@ -1181,35 +1229,38 @@ struct MainView: View {
     private var payloadPreview: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let preview = store.preview {
-                Text(preview.action.title).font(.system(size: 20, design: .serif))
-                Text("\(preview.modelLabel) (\(preview.role.label)) · \(preview.billing)")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(preview.secondOpinion ? "Second opinion" : preview.action.title).font(.system(size: 20, design: .serif))
+                Text("\(preview.modelLabel)\(preview.role == .challenger ? " (Challenger)" : "") · \(preview.billing)")
+                    .font(.system(size: MaieType.small)).foregroundStyle(.secondary)
+                Text("\(preview.effort.label) · \(connection.usageLabel(for: preview.model))")
+                    .font(.system(size: MaieType.small)).foregroundStyle(.secondary)
                 if store.previewNeedsConfirmation {
-                    Text("Follow-ups in this session send directly.")
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("Follow-ups send directly while the approved context stays the same.")
+                        .font(.system(size: MaieType.small)).foregroundStyle(.secondary)
                 }
                 if preview.action != .discuss {
-                    Text("Accept a proposal with Use in draft.").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("Accept a proposal with Use in draft.").font(.system(size: MaieType.small)).foregroundStyle(.secondary)
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         if preview.action == .discuss {
-                            Text("Your question").font(.system(size: 11, weight: .medium))
-                            Text(preview.composer).font(.system(size: 13)).textSelection(.enabled)
+                            Text("Your question").font(.system(size: MaieType.small, weight: .medium))
+                            Text(preview.composer).font(.system(size: MaieType.body)).textSelection(.enabled)
                         } else {
                             Text("Suggest an answer from your discussion and draft.")
-                                .font(.system(size: 13))
+                                .font(.system(size: MaieType.body))
                             if !preview.draft.isEmpty {
-                                Text("Your draft").font(.system(size: 11, weight: .medium))
-                                Text(preview.draft).font(.system(size: 13)).textSelection(.enabled)
+                                Text("Your draft").font(.system(size: MaieType.small, weight: .medium))
+                                Text(preview.draft).font(.system(size: MaieType.body)).textSelection(.enabled)
                             }
                         }
                         Text("Includes this question, draft, recent discussion and prior answers. \(preview.contextDescription)")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                            .font(.system(size: MaieType.small)).foregroundStyle(.secondary)
+                        if !preview.memoryContext.isEmpty { MemorySources(text: preview.memoryContext) }
                         DisclosureGroup("Full text sent to \(preview.providerName)", isExpanded: $presentation.showsFullPayload) {
-                            Text(preview.text).font(.system(size: 11)).textSelection(.enabled)
+                            Text(preview.text).font(.system(size: MaieType.small)).textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
-                        }.font(.system(size: 11))
+                        }.font(.system(size: MaieType.small))
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
                 HStack {

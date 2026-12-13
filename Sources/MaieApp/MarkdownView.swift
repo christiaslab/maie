@@ -6,7 +6,7 @@ import SwiftUI
 /// Never uses WebView; all inline links are stripped so replies stay inert data.
 struct MarkdownView: View {
     let source: String
-    var fontSize: CGFloat = 13
+    var fontSize: CGFloat = MaieType.body
 
     var body: some View {
         let blocks = DiscussionGuidance.blocks(source)
@@ -72,14 +72,14 @@ struct MarkdownView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(language ?? "code")
-                        .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                        .font(.system(size: MaieType.caption, weight: .medium)).foregroundStyle(.secondary)
                     Spacer()
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(code, forType: .string)
                     } label: {
                         Label("Copy", systemImage: "doc.on.doc")
-                            .font(.system(size: 10))
+                            .font(.system(size: MaieType.caption))
                     }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                 }
@@ -94,40 +94,39 @@ struct MarkdownView: View {
             .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.08), lineWidth: 1))
         case .table(let headers, let rows):
-            ScrollView(.horizontal, showsIndicators: false) {
-                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                    GridRow {
-                        ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
-                            tableCell(header, bold: true)
-                                .background(Color.primary.opacity(0.06))
-                        }
-                    }
-                    Divider().gridCellUnsizedAxes(.horizontal)
-                    ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
-                        GridRow {
-                            ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                                tableCell(cell, bold: false)
-                                    .background(rowIndex % 2 == 1 ? Color.primary.opacity(0.025) : .clear)
-                            }
-                        }
-                        if rowIndex + 1 < rows.count {
-                            Divider().gridCellUnsizedAxes(.horizontal)
-                        }
+            // Cells wrap inside the reading column instead of truncating in a horizontal scroller.
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
+                        tableCell(header, bold: true)
+                            .background(Color.primary.opacity(0.06))
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1), lineWidth: 1))
+                Divider().gridCellUnsizedAxes(.horizontal)
+                ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
+                    GridRow {
+                        ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+                            tableCell(cell, bold: false)
+                                .background(rowIndex % 2 == 1 ? Color.primary.opacity(0.025) : .clear)
+                        }
+                    }
+                    if rowIndex + 1 < rows.count {
+                        Divider().gridCellUnsizedAxes(.horizontal)
+                    }
+                }
             }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1), lineWidth: 1))
         }
     }
 
     private func tableCell(_ source: String, bold: Bool) -> some View {
         Text(DiscussionGuidance.displayText(source))
             .font(.system(size: max(11, fontSize - 1), weight: bold ? .semibold : .regular))
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .frame(minWidth: 72, maxWidth: 230, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
+            .frame(minWidth: 60, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .textSelection(.enabled)
     }
 }

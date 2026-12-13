@@ -179,7 +179,6 @@ public enum OpenRouterWire {
             let freeModels = models.filter(\.isFree)
             let fast = freeModels.first { $0.id == "openrouter/free" }?.id
                 ?? freeModels.first?.id
-                ?? models.first?.id
                 ?? ""
             let freeArchitectPrefs = ["nvidia/nemotron", "qwen/", "deepseek/", "meta-llama/", "google/gemma"]
             let architect = freeArchitectPrefs.compactMap { prefix in

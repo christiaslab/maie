@@ -41,13 +41,11 @@ plan`, `OpenAI API`, `Anthropic API`, and `Local / custom`). Errors never fall
 back to another route or billing method. Restart defaults to the ChatGPT route
 so paid API keys require explicit activation.
 
-When using OpenRouter with `autoRoleRouting` enabled, `TaskRouter` classifies
-the prompt/question locally (zero network cost) into `Fast` (routine tasks,
-explanations, draft refinement) or `Architect` (multi-question sets, high-stakes
-architectural topics), and highlights `Second opinion recommended` when a
-`Challenger` critique from a distinct model family is worthwhile. The user can
-override the role at any time (recorded locally in `routing.json`), and
-`Challenger` never runs automatically — it requires an explicit click on **Second
+The selected model answers every request. Automatic `Fast` / `Architect` role
+selection (`autoRoleRouting`) is off and not offered in the UI. `TaskRouter`
+still classifies the prompt locally (zero network cost) to highlight
+`Second opinion recommended` when a `Challenger` critique from a distinct
+model family is worthwhile. `Challenger` never runs automatically — it requires an explicit click on **Second
 opinion**.
 
 Discussion requests stream Server-Sent Events (SSE) deltas live into the UI and
@@ -60,12 +58,15 @@ role presets. The app gives models no tools or arbitrary access to project files
 only user-pinned `.md` files (up to 3, bounded to 12 KiB each) are read when
 explicitly included.
 
-Claude discussion includes the current question and options, the draft, up to
+A Claude question set shares discussion by session, folder and bridge ID.
+The model sees all questions and options and only the selected draft.
+Proposals stay request-local. A new set requires fresh scope review.
+Claude discussion includes up to
 24 recent Maie messages, and up to three prior submitted answers. Optional
 Claude history reads only matching canonical user/assistant text from the last
 256 KiB of the transcript, with a 12,000-character excerpt. Optional project
 context (off by default) includes the folder-matched project's Architecture
-Brief, pinned `.md` docs, and saved decisions, requiring fresh scope
+Brief, pinned `.md` docs, project memory and saved decisions, requiring fresh scope
 confirmation when enabled or edited.
 
 Project discussion confirms the first send per project/app run, any change to
@@ -77,6 +78,20 @@ decisions, up to 12 bounded messages (UTF-8 safe 6,000-byte truncation), and the
 current prompt with any attached note or in-memory resized JPEG screenshot.
 Project discussion has no path to Claude tool approval and never auto-saves
 decisions.
+
+## Project memory
+
+Each project owns a private Markdown file and immutable chat segments.
+A new chat archives sent messages before clearing the editor. Above 100
+messages or 512 KB of content, the latest 12 messages stay active and the
+rest move into a segment. Project metadata references these files by UUID.
+In-app memory edits archive the previous version. The Superseded section
+and earlier revisions stay out of current memory. Recall is not offered in
+the UI. When a stored project enables it, local keyword matching considers older project messages and the last 20 chat segments,
+returning up to three short excerpts with source IDs. A fresh chat can use
+the last exchange for continuity. Attachments are excluded from recall.
+Scope digests cover the selected text and are rechecked before sending.
+No model runs in the background.
 
 ## Local state and limits
 
@@ -110,6 +125,6 @@ and stops the bridge. Motion respects the system reduced-motion preference.
 | Connection state & credentials | `Sources/MaieCore/ProviderConnection.swift` |
 | Claude sessions & project decisions | `Sources/MaieCore/SessionModel.swift`, `ProjectStore.swift`, `QuestionNotifier.swift` |
 | Native macOS UI | `Sources/MaieApp/MaieApp.swift`, `MainView.swift`, `ProjectDiscussionView.swift`, `ConnectionView.swift`, `MarkdownView.swift`, `Theme.swift` |
-| Discussion guidance skills | [Four reviewed skill bodies](../skills/README.md), compiled into Swift by `prototype/generate-guidance.py` |
+| Discussion guidance skills | [Five reviewed skill bodies](../skills/README.md), compiled into Swift by `prototype/generate-guidance.py` |
 | CI & releases | `.github/workflows/checks.yml`, `release.yml` (tag `v*` publishes an unsigned zip), `codeql.yml` (weekly) |
 | Build, setup & checks | `prototype/build.sh`, `prototype/setup-hook.py`, `Tests/MaieChecks/MaieChecks.swift`, `prototype/BridgeChecks.py`, `prototype/SetupHookChecks.py`, `prototype/SkillChecks.py` |

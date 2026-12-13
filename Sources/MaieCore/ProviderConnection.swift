@@ -38,7 +38,8 @@ public struct ConnectionServices {
     @Published public private(set) var selectedEffort: ReasoningEffort = .modelDefault
     @Published public var route: BillingRoute = .chatGPTPlan
     @Published public var compatibleEndpointURL = OpenAICompatibleWire.defaultBaseURL
-    @Published public var autoRoleRouting = true
+    /// Off by default and not offered in the UI: the person picks the model.
+    @Published public var autoRoleRouting = false
     @Published public var fastModelID = ""
     @Published public var architectModelID = ""
     @Published public var challengerModelID = ""
@@ -104,7 +105,6 @@ public struct ConnectionServices {
 
     public func setAutoRoleRouting(_ enabled: Bool) {
         autoRoleRouting = enabled
-        preferences?.set(enabled, forKey: "maie.autoRoleRouting")
     }
 
     public func setRoleModel(_ id: String, for role: TaskRole) {
@@ -147,6 +147,15 @@ public struct ConnectionServices {
         if !roles.challenger.isEmpty { setRoleModel(roles.challenger, for: .challenger) }
     }
 
+    public func usageLabel(for id: String) -> String {
+        if route == .chatGPTPlan { return "Uses plan allowance" }
+        guard route == .openRouter else { return billing }
+        guard let model = models.first(where: { $0.id == id }), let price = model.priceLabel else {
+            return "Token rates unavailable"
+        }
+        return model.isFree ? "Free model" : "\(price) per 1M input / output tokens"
+    }
+
     public func modelName(for id: String) -> String {
         models.first { $0.id == id }?.name ?? id
     }
@@ -175,9 +184,7 @@ public struct ConnectionServices {
         if let savedEndpoint = self.preferences?.string(forKey: "maie.compatibleEndpoint"), !savedEndpoint.isEmpty {
             compatibleEndpointURL = savedEndpoint
         }
-        if self.preferences?.object(forKey: "maie.autoRoleRouting") != nil {
-            autoRoleRouting = self.preferences?.bool(forKey: "maie.autoRoleRouting") ?? true
-        }
+        self.preferences?.removeObject(forKey: "maie.autoRoleRouting")
         fastModelID = self.preferences?.string(forKey: "maie.role.fast") ?? ""
         architectModelID = self.preferences?.string(forKey: "maie.role.architect") ?? ""
         challengerModelID = self.preferences?.string(forKey: "maie.role.challenger") ?? ""

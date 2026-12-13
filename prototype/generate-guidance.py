@@ -1,11 +1,12 @@
-"""Compile the three repo-owned skill bodies into literal Swift strings."""
+"""Compile the repo-owned skill bodies into literal Swift strings."""
 import argparse
 from pathlib import Path
 import re
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-SKILLS = (("wait-what", "explain"), ("teach", "teach"), ("refine", "refine"), ("evaluate", "evaluate"))
+SKILLS = (("wait-what", "explain"), ("teach", "teach"), ("refine", "refine"), ("evaluate", "evaluate"),
+          ("project-handoff", "handoff"))
 
 
 def load_skill(path, name):
@@ -78,7 +79,7 @@ def main():
         generate(ROOT, args.output)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Skill build stopped: {error}\n")
-    print("Compiled the wait-what, teach, refine and evaluate skill bodies.")
+    print("Compiled the wait-what, teach, refine, evaluate and project-handoff skill bodies.")
 
 
 if __name__ == "__main__":
