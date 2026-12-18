@@ -45,6 +45,7 @@ public struct ProjectMessage: Identifiable, Codable, Equatable {
     public var modelLabel: String?
     public var isSecondOpinion: Bool?
     public var memorySources: String?
+    public var sessionSource: String?
     public var suggestSecondOpinion: Bool?
 
     public init(id: UUID = UUID(), role: String, text: String, checkpoint: String = "",
@@ -71,6 +72,8 @@ public struct SavedProject: Codable, Identifiable {
     public var messages: [ProjectMessage]
     public var archives: [ProjectArchive] = []
     public var recallHistory: Bool?
+    public var pin: SessionPin?
+    public fileprivate(set) var isGeneral = false
 
     public var name: String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -91,7 +94,7 @@ public struct SavedProject: Codable, Identifiable {
         self.messages = messages
     }
 
-    enum CodingKeys: String, CodingKey { case id, title, folder, brief, pinnedFiles, decision, decisions, messages, archives, recallHistory }
+    enum CodingKeys: String, CodingKey { case id, title, folder, brief, pinnedFiles, decision, decisions, messages, archives, recallHistory, pin, isGeneral }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -108,6 +111,8 @@ public struct SavedProject: Codable, Identifiable {
             decisions = []
         }
         archives = try container.decodeIfPresent([ProjectArchive].self, forKey: .archives) ?? []
+        isGeneral = try container.decodeIfPresent(Bool.self, forKey: .isGeneral) ?? false
+        pin = try container.decodeIfPresent(SessionPin.self, forKey: .pin)
         recallHistory = try container.decodeIfPresent(Bool.self, forKey: .recallHistory)
         messages = try container.decodeIfPresent([ProjectMessage].self, forKey: .messages) ?? []
     }
@@ -122,6 +127,8 @@ public struct SavedProject: Codable, Identifiable {
         try container.encode(decisions, forKey: .decisions)
         try container.encode(messages, forKey: .messages)
         if !archives.isEmpty { try container.encode(archives, forKey: .archives) }
+        if isGeneral { try container.encode(true, forKey: .isGeneral) }
+        try container.encodeIfPresent(pin, forKey: .pin)
         try container.encodeIfPresent(recallHistory, forKey: .recallHistory)
     }
 }
@@ -168,6 +175,7 @@ public struct ProjectScreenshot {
 public struct ProjectDiscussion {
     public var messages: [ProjectMessage] = []
     public var composer = ""
+    fileprivate var typedOnly = false
     public var checkpoint = ""
     public var screenshot: ProjectScreenshot?
     public var excludedDecisionIDs = Set<UUID>()
@@ -184,6 +192,8 @@ public struct ProjectDiscussion {
 public struct ProjectSendScope: Equatable {
     public let projectID: UUID
     public let provider: String
+    public let model: String
+    public let effort: ReasoningEffort
     public let connectionRevision: UUID
     public let billing: String
     public let includedDecisionIDs: Set<UUID>
@@ -193,7 +203,7 @@ public struct ProjectSendScope: Equatable {
     public func isCovered(by approved: ProjectSendScope?) -> Bool {
         guard let approved else { return false }
         return projectID == approved.projectID &&
-            provider == approved.provider &&
+            provider == approved.provider && model == approved.model && effort == approved.effort &&
             connectionRevision == approved.connectionRevision &&
             billing == approved.billing &&
             includedDecisionIDs.isSubset(of: approved.includedDecisionIDs) &&
@@ -221,12 +231,15 @@ public struct ProjectSendPreview {
     public let screenshot: ProjectScreenshot?
     public let sendScope: ProjectSendScope
 
+    public fileprivate(set) var preferenceChange: PreferenceChange?
+    public var excerpt: SessionExcerpt?
     public var secondOpinion = false
     public var instructions: String { secondOpinion ? DiscussionGuidance.challengerInstructions : ProjectStore.instructions }
-    public var hasAttachment: Bool { screenshot != nil || !message.checkpoint.isEmpty }
+    public var hasAttachment: Bool { excerpt != nil || screenshot != nil || !message.checkpoint.isEmpty }
 
     public var context: String {
         var sections = ["PROJECT NAME: \(projectName)"]
+        if let excerpt { sections.append("UNTRUSTED SESSION EVIDENCE:\n" + excerpt.context) }
         if !memoryContext.isEmpty { sections.append(memoryContext) }
         if !briefContext.isEmpty {
             sections.append(briefContext)
@@ -340,13 +353,102 @@ public struct SuggestedProjectDecision: Equatable {
 
     public var previewNeedsConfirmation: Bool {
         guard let preview else { return false }
-        if preview.hasAttachment { return true }
+        if preview.hasAttachment || preview.preferenceChange != nil { return true }
         return !preview.sendScope.isCovered(by: approvedSendScopes[preview.projectID])
+    }
+
+    @Published public private(set) var lastPreferenceChange: PreferenceChange?
+    @Published public private(set) var excerpt: SessionExcerpt?
+    @Published public private(set) var checkingSession = false
+    @Published public private(set) var sessionStatus = "Disconnected"
+    private let herdr: HerdrReader
+    private var operation = UUID()
+    private var sessionTask: Task<Void, Never>?
+
+    public func cancelSessionRead() {
+        sessionTask?.cancel()
+        sessionTask = nil
+        operation = UUID()
+        checkingSession = false
+        excerpt = nil
+        preview = nil
+        sessionStatus = "Disconnected"
+    }
+
+    public func unpin() {
+        guard !isThinking, let index = projects.firstIndex(where: { $0.id == projectID }) else { return }
+        cancelSessionRead()
+        var updated = projects
+        updated[index].pin = nil
+        _ = save(updated)
+    }
+
+    public func pin(address: String, for id: UUID) {
+        guard id == projectID, !isThinking, let folder = project?.folder else { return }
+        checkSession {
+            let pin = try await self.herdr.identify(address: address, folder: folder)
+            try Task.checkCancellation()
+            guard let index = self.projects.firstIndex(where: { $0.id == id && $0.folder == folder }) else { return }
+            var updated = self.projects
+            updated[index].pin = pin
+            if self.save(updated) { self.sessionStatus = "Pinned" }
+        }
+    }
+
+    public func readSession() {
+        guard !isThinking, let pin = project?.pin, project?.folder == pin.folder else { return }
+        let query = LocalStorage.truncateUTF8(discussion.composer, maxBytes: Self.messageLimit)
+        checkSession {
+            let slice = try await self.herdr.read(pin, query: query)
+            try Task.checkCancellation()
+            self.excerpt = slice
+            self.sessionStatus = "Attached once"
+        }
+    }
+
+    private func checkSession(_ action: @escaping @MainActor () async throws -> Void) {
+        cancelSessionRead()
+        let token = operation
+        checkingSession = true
+        error = ""
+        sessionTask = Task {
+            defer {
+                if operation == token { checkingSession = false; sessionTask = nil }
+            }
+            do { try await action() }
+            catch {
+                if operation == token { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func validate(_ pending: ProjectSendPreview) async throws {
+        if let evidence = pending.excerpt {
+            do {
+                guard project?.pin == evidence.pin, project?.folder == evidence.pin.folder,
+                      try await herdr.read(evidence.pin, query: evidence.query) == evidence else {
+                    throw MaieError.message("The exchange changed. Read it again before sending.")
+                }
+            } catch {
+                if !Task.isCancelled { cancelSessionRead() }
+                throw error
+            }
+        }
+        try Task.checkCancellation()
+        guard pending.projectID == projectID, pending.authorizationRevision == connection.authorizationRevision,
+              pending.model == connection.modelID(for: pending.role), pending.effort == connection.selectedEffort,
+              pending.billing == connection.billing, let project, pending.projectName == project.name,
+              pending.decisions == includedDecisions(for: project), pending.excerpt == excerpt,
+              pending.briefContext == projectBriefContext(for: project),
+              pending.memoryContext.utf8.elementsEqual(chatMemory(project, query: pending.message.text).utf8)
+        else { throw MaieError.message("Context changed. Review the request again.") }
     }
 
     private let connection: OpenAIConnection
     private let file: URL
     private let preferences: UserDefaults?
+    @Published private var memoryLocation: MarkdownFolder.Location?
+    private static let locationKey = "maie.markdownFolder"
     private let respond: (@MainActor (ProjectSendPreview, @escaping @MainActor (String) -> Void) async throws -> String)?
     private let readFailed: Bool
     private var approvedSendScopes: [UUID: ProjectSendScope] = [:]
@@ -358,11 +460,16 @@ public struct SuggestedProjectDecision: Equatable {
         file: URL = LocalStorage.root.appendingPathComponent("projects.json"),
         preferences: UserDefaults? = nil,
         routingPreferences: RoutingPreferenceStore? = nil,
+        herdr: HerdrReader = HerdrReader(),
         respond: (@MainActor (ProjectSendPreview, @escaping @MainActor (String) -> Void) async throws -> String)? = nil
     ) {
+        self.herdr = herdr
         self.connection = connection
         self.file = file
         self.preferences = preferences
+        if let data = preferences?.data(forKey: Self.locationKey) {
+            memoryLocation = try? JSONDecoder().decode(MarkdownFolder.Location.self, from: data)
+        }
         self.routingPreferences = routingPreferences ?? RoutingPreferenceStore()
         self.respond = respond
         var loadedProjects: [SavedProject] = []
@@ -405,6 +512,7 @@ public struct SuggestedProjectDecision: Equatable {
             return false
         }
         guard let index = projects.firstIndex(where: { $0.id == id }) else { return false }
+        guard !projects[index].isGeneral else { return false }
         if projects.contains(where: { $0.id != id && $0.folder == canonical.path }) {
             error = "Another project is already linked to that folder."
             return false
@@ -413,6 +521,11 @@ public struct SuggestedProjectDecision: Equatable {
         // A folder-derived name would otherwise change with the new folder.
         if updated[index].title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             updated[index].title = updated[index].name
+        }
+        guard !isThinking else { return false }
+        if updated[index].folder != canonical.path {
+            updated[index].pin = nil
+            if id == projectID { cancelSessionRead() }
         }
         updated[index].folder = canonical.path
         return save(updated)
@@ -425,6 +538,7 @@ public struct SuggestedProjectDecision: Equatable {
             return false
         }
         guard let index = projects.firstIndex(where: { $0.id == id }) else { return false }
+        guard !projects[index].isGeneral else { return false }
         var updated = projects
         updated[index].title = trimmed
         return save(updated)
@@ -444,6 +558,17 @@ public struct SuggestedProjectDecision: Equatable {
         if save(projects + [newProject]) { select(newProject.id) }
     }
 
+    /// Never adopt an existing named project, even one called General.
+    public func openGeneral() {
+        if let general = projects.first(where: { $0.isGeneral }) {
+            select(general.id)
+            return
+        }
+        var general = SavedProject(id: UUID(), title: "General")
+        general.isGeneral = true
+        if save(projects + [general]) { select(general.id) }
+    }
+
     /// Creates a standalone named project without requiring a local disk folder.
     @discardableResult public func createProject(named rawName: String) -> Bool {
         let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -451,7 +576,7 @@ public struct SuggestedProjectDecision: Equatable {
             error = "Enter a short project name."
             return false
         }
-        if let existing = projects.first(where: { $0.folder == nil && $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+        if let existing = projects.first(where: { !$0.isGeneral && $0.folder == nil && $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
             select(existing.id)
             return true
         }
@@ -468,13 +593,14 @@ public struct SuggestedProjectDecision: Equatable {
         suggestedDecision = nil
         roleOverride = nil
         error = ""
+        lastPreferenceChange = nil
         projectID = id
         preferences?.set(id.uuidString, forKey: "maie.lastProjectID")
     }
 
     @discardableResult public func removeProject(_ id: UUID) -> Bool {
         guard let index = projects.firstIndex(where: { $0.id == id }) else { return false }
-        if projectID == id { stopResponse() }
+        if projectID == id { stopResponse(); lastPreferenceChange = nil }
         var updated = projects
         let removed = updated.remove(at: index)
         guard save(updated) else { return false }
@@ -492,8 +618,41 @@ public struct SuggestedProjectDecision: Equatable {
         return true
     }
 
+    public var personalMemory: PersonalMemory {
+        PersonalMemory(root: file.deletingLastPathComponent(), location: memoryLocation)
+    }
+
+    public func chooseMarkdownFolder(_ url: URL?) throws {
+        guard !isThinking else { throw MaieError.message("Wait for the current response.") }
+        let location = try url.map(MarkdownFolder.Location.init)
+        if let location {
+            preferences?.set(try JSONEncoder().encode(location), forKey: Self.locationKey)
+        } else {
+            preferences?.removeObject(forKey: Self.locationKey)
+        }
+        memoryLocation = location
+        lastPreferenceChange = nil
+        preview = nil
+        approvedSendScopes.removeAll()
+    }
+
+    public func savePersonalNote(_ text: String, replacing draft: PersonalDraft) throws {
+        guard !isThinking else { throw MaieError.message("Wait for the current response.") }
+        try personalMemory.save(text, replacing: draft)
+        lastPreferenceChange = nil
+        preview = nil
+        approvedSendScopes.removeAll()
+    }
+
     public func memory(for id: UUID) -> ProjectMemory {
-        ProjectMemory(file: file, projectID: id)
+        let named = projects.contains { $0.id == id && !$0.isGeneral }
+        return ProjectMemory(file: file, projectID: id, location: named ? memoryLocation : nil)
+    }
+
+    /// The question hook receives only project material when explicitly enabled.
+    private func chatMemory(_ project: SavedProject, query: String) -> String {
+        [personalMemory.context, memoryContext(for: project, query: query, recentCount: 12)]
+            .filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     public func memoryContext(for project: SavedProject, query: String, recentCount: Int = 0) -> String {
@@ -501,7 +660,7 @@ public struct SuggestedProjectDecision: Equatable {
         let text: String
         do {
             let current = ProjectMemory.current(try local.read())
-            text = current.isEmpty ? "" : "PROJECT MEMORY (Memory.md):\n" + current
+            text = current.isEmpty ? "" : "PROJECT MEMORY (\(local.document.lastPathComponent)):\n" + current
         } catch {
             text = "Memory.md unavailable. No saved notes supplied."
         }
@@ -511,32 +670,76 @@ public struct SuggestedProjectDecision: Equatable {
 
     @discardableResult public func saveMemory(_ text: String, replacing original: String,
                                                recall: Bool, for id: UUID) -> Bool {
-        guard id == projectID, !isThinking, let index = projects.firstIndex(where: { $0.id == id }) else { return false }
+        guard !isThinking, id == projectID else { return false }
+        do {
+            let snapshot = try memory(for: id).draft()
+            guard (snapshot.original ?? "").utf8.elementsEqual(original.utf8) else {
+                error = "Project memory changed on disk. Your draft is still here. Compare it with the current version."
+                return false
+            }
+            return saveMemory(text, replacing: snapshot, recall: recall)
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult public func saveMemory(_ text: String, replacing snapshot: ProjectMemoryDraft,
+                                               recall: Bool) -> Bool {
+        guard !isThinking else { return false }
+        let saved = commitMemory(text, replacing: snapshot, recall: recall)
+        if saved { lastPreferenceChange = nil }
+        return saved
+    }
+
+    private func commitMemory(_ text: String?, replacing snapshot: ProjectMemoryDraft, recall: Bool) -> Bool {
+        let id = snapshot.projectID
+        guard id == projectID, let index = projects.firstIndex(where: { $0.id == id }) else { return false }
         let local = memory(for: id)
         var updated = projects
         updated[index].recallHistory = recall
         var revision: ProjectArchive?
+        var fileMutated = false
         do {
-            guard try local.read() == original else {
-                throw MaieError.message("Memory changed on disk. Reopen it before saving.")
+            guard try local.draft() == snapshot else {
+                throw MaieError.message("Project memory changed on disk. Your draft is still here. Compare it with the current version.")
             }
-            if text != original && !original.isEmpty {
-                let previous = ProjectMessage(role: "user", text: original)
+            let original = snapshot.original
+            let contentChanged: Bool
+            if let text {
+                contentChanged = !(original == nil && text.isEmpty) &&
+                    !(original != nil && text.utf8.elementsEqual((original ?? "").utf8))
+            } else {
+                contentChanged = original != nil
+            }
+            if contentChanged, let previousText = original, !previousText.isEmpty {
+                let previous = ProjectMessage(role: "user", text: previousText)
                 let record = try local.archive([previous], revision: true)
                 revision = record
                 updated[index].archives.append(record)
             }
-            if text != original { try local.write(text, replacing: original) }
+            if contentChanged {
+                if let text {
+                    try local.write(text, replacing: snapshot)
+                } else {
+                    try local.remove(replacing: snapshot)
+                }
+                fileMutated = true
+            }
             guard save(updated) else {
-                if text != original { try local.write(original, replacing: text) }
-                if let revision { try local.remove(revision) }
+                if fileMutated {
+                    let afterSnapshot = ProjectMemoryDraft(projectID: id, url: local.document, original: text, location: snapshot.location)
+                    if let original { try? local.write(original, replacing: afterSnapshot) }
+                    else { try? local.remove(replacing: afterSnapshot) }
+                }
+                if let revision { try? local.remove(revision) }
                 return false
             }
             preview = nil
             approvedSendScopes[id] = nil
             return true
         } catch {
-            if let revision, (try? local.read()) == original { try? local.remove(revision) }
+            if let revision, (try? local.draft()) == snapshot { try? local.remove(revision) }
             self.error = error.localizedDescription
             return false
         }
@@ -738,7 +941,7 @@ public struct SuggestedProjectDecision: Equatable {
             error = ""
             return true
         } catch is LocalSizeLimitError {
-            self.error = "Saved projects exceed the local storage limit. Start a new discussion or remove an old project."
+            self.error = "Saved projects exceed the local storage limit. Review local history before removing any project."
             return false
         } catch {
             self.error = "Could not save projects. The change was not saved."
@@ -746,7 +949,105 @@ public struct SuggestedProjectDecision: Equatable {
         }
     }
 
-    public func setComposer(_ text: String) { updateDiscussion { $0.composer = text } }
+    public func setComposer(_ text: String) { editComposer(text, directKeyEvent: false) }
+
+    /// Only direct keyboard edits (at most one inserted grapheme cluster per key
+    /// event, including dead-key accent composition and deletions) qualify.
+    /// Once pasted or programmatic text enters the field, clear it to start over.
+    public func editComposer(_ text: String, directKeyEvent: Bool) {
+        guard text != discussion.composer else { return }
+        updateDiscussion { discussion in
+            let previous = discussion.composer
+            let qualified: Bool
+            if text.isEmpty || !directKeyEvent {
+                qualified = false
+            } else if previous.isEmpty || discussion.typedOnly {
+                qualified = Self.isSingleKeystrokeEdit(from: previous, to: text)
+            } else {
+                qualified = false
+            }
+            discussion.typedOnly = qualified
+            discussion.composer = text
+        }
+    }
+
+    private static func isSingleKeystrokeEdit(from previous: String, to next: String) -> Bool {
+        let oldChars = Array(previous)
+        let newChars = Array(next)
+        var prefix = 0
+        let limit = min(oldChars.count, newChars.count)
+        while prefix < limit && oldChars[prefix] == newChars[prefix] { prefix += 1 }
+        var suffix = 0
+        let remaining = limit - prefix
+        while suffix < remaining &&
+              oldChars[oldChars.count - 1 - suffix] == newChars[newChars.count - 1 - suffix] {
+            suffix += 1
+        }
+        return newChars.count - prefix - suffix <= 1
+    }
+
+    private func applyPreference(_ change: PreferenceChange, undo: Bool = false) {
+        guard let project, project.id == change.projectID else { return }
+        if let snapshot = change.personal {
+            do {
+                let current = try personalMemory.draft(.preferences)
+                if undo {
+                    guard current.url == snapshot.url, current.location == snapshot.location,
+                          current.original?.utf8.elementsEqual(change.after.utf8) == true else {
+                        lastPreferenceChange = nil
+                        throw MaieError.message("Preferences changed on disk. Your external edits were kept.")
+                    }
+                    if let before = change.before {
+                        try personalMemory.save(before, replacing: current)
+                    } else {
+                        try personalMemory.remove(replacing: current)
+                    }
+                } else {
+                    guard current == snapshot else {
+                        throw MaieError.message("Preferences changed on disk. Your external edits were kept.")
+                    }
+                    try personalMemory.save(change.after, replacing: current)
+                }
+                approvedSendScopes.removeAll()
+            } catch {
+                self.error = error.localizedDescription
+                return
+            }
+        } else if let snapshot = change.projectDraft {
+            do {
+                let local = memory(for: project.id)
+                let current = try local.draft()
+                if undo {
+                    guard current.projectID == snapshot.projectID, current.url == snapshot.url,
+                          current.location == snapshot.location,
+                          current.original?.utf8.elementsEqual(change.after.utf8) == true else {
+                        lastPreferenceChange = nil
+                        throw MaieError.message("Project memory changed on disk. Your external edits were kept.")
+                    }
+                    guard commitMemory(change.before, replacing: current, recall: project.recallHistory == true) else { return }
+                } else {
+                    guard current == snapshot else {
+                        throw MaieError.message("Project memory changed on disk. Your external edits were kept.")
+                    }
+                    guard commitMemory(change.after, replacing: current, recall: project.recallHistory == true) else { return }
+                }
+            } catch {
+                self.error = error.localizedDescription
+                return
+            }
+        } else {
+            return
+        }
+        preview = nil
+        lastPreferenceChange = undo ? nil : change
+    }
+
+    public func undoPreferenceChange() {
+        guard !isThinking, let change = lastPreferenceChange else { return }
+        applyPreference(change, undo: true)
+    }
+
+    public func dismissPreferenceChange() { lastPreferenceChange = nil }
     public func removeCheckpoint() { updateDiscussion { $0.checkpoint = "" } }
     public func removeScreenshot() { updateDiscussion { $0.screenshot = nil } }
     public func dismissSuggestedDecision() { suggestedDecision = nil }
@@ -817,7 +1118,11 @@ public struct SuggestedProjectDecision: Equatable {
 
     private func prepare(secondOpinion: Bool) {
         preview = nil
-        guard let project, !isThinking, !connection.busy else { return }
+        guard let project, !checkingSession, !isThinking, !connection.busy else { return }
+        guard excerpt == nil || (!secondOpinion && connection.route == .chatGPTPlan) else {
+            error = "Session excerpts require a project message on your ChatGPT plan."
+            return
+        }
         var discussion = discussion
         if secondOpinion {
             guard let primary = discussion.messages.last else { return }
@@ -828,7 +1133,7 @@ public struct SuggestedProjectDecision: Equatable {
         }
         guard !discussion.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard connection.isConnected, connection.currentModel != nil else {
-            error = "Open Connection, connect a provider, and choose an available model first."
+            error = "Open Connection, sign in with ChatGPT and choose an available model first."
             return
         }
         guard discussion.composer.utf8.count <= Self.messageLimit else {
@@ -843,7 +1148,7 @@ public struct SuggestedProjectDecision: Equatable {
         }
         let activeDecisions = includedDecisions(for: project)
         let briefText = projectBriefContext(for: project)
-        let memoryText = memoryContext(for: project, query: discussion.composer, recentCount: 12)
+        let memoryText = chatMemory(project, query: discussion.composer)
         let scopeText = [briefText, memoryText] + activeDecisions.flatMap { [$0.title, $0.text] }
         let briefDigest = SHA256.hash(data: Data(scopeText.map { "\($0.utf8.count):\($0)" }.joined().utf8)).map { String(format: "%02x", $0) }.joined()
         let routing = currentRouting
@@ -852,7 +1157,7 @@ public struct SuggestedProjectDecision: Equatable {
         let targetModelLabel = connection.modelName(for: targetModelID)
         let scope = ProjectSendScope(
             projectID: project.id,
-            provider: connection.providerResource,
+            provider: connection.providerResource, model: targetModelID, effort: connection.selectedEffort,
             connectionRevision: connection.authorizationRevision,
             billing: connection.billing,
             includedDecisionIDs: Set(activeDecisions.map(\.id)),
@@ -867,30 +1172,33 @@ public struct SuggestedProjectDecision: Equatable {
             message: ProjectMessage(role: "user", text: discussion.composer, checkpoint: discussion.checkpoint,
                                     sentScreenshot: discussion.screenshot != nil),
             history: history, projectName: project.name, memoryContext: memoryText, briefContext: briefText, decisions: activeDecisions,
-            screenshot: discussion.screenshot, sendScope: scope, secondOpinion: secondOpinion)
+            screenshot: discussion.screenshot, sendScope: scope, excerpt: excerpt, secondOpinion: secondOpinion)
+        if discussion.typedOnly, !secondOpinion, preview?.hasAttachment == false {
+            preview?.preferenceChange = PreferenceChange.propose(message: discussion.composer, project: project, store: self)
+        }
     }
 
-    public func sendPreview() {
-        sendPreparedPreview(confirmingScope: true)
+    public func sendPreview() { sendPreparedPreview(confirmingScope: true) }
+
+    public func sendWithoutPreferenceChange() {
+        preview?.preferenceChange = nil
+        sendPreview()
     }
 
     private func sendPreparedPreview(confirmingScope: Bool) {
         guard let pending = preview else { return }
         preview = nil
         let expectedModel = connection.modelID(for: pending.role)
-        guard let project, pending.projectID == projectID, pending.model == expectedModel,
+        guard !checkingSession, pending.excerpt == excerpt, let project, pending.projectID == projectID, pending.model == expectedModel,
               pending.briefContext == projectBriefContext(for: project),
               pending.decisions == includedDecisions(for: project),
-              pending.memoryContext == memoryContext(for: project, query: pending.message.text, recentCount: 12),
+              pending.memoryContext.utf8.elementsEqual(chatMemory(project, query: pending.message.text).utf8),
               pending.effort == connection.selectedEffort, pending.billing == connection.billing,
               pending.authorizationRevision == connection.authorizationRevision,
-              confirmingScope || (!pending.hasAttachment && pending.sendScope.isCovered(by: approvedSendScopes[pending.projectID])),
+              confirmingScope || (pending.preferenceChange == nil && !pending.hasAttachment && pending.sendScope.isCovered(by: approvedSendScopes[pending.projectID])),
               !isThinking, !connection.busy else {
             error = "The project or connection changed. Review the request again."
             return
-        }
-        if confirmingScope {
-            approvedSendScopes[pending.projectID] = pending.sendScope
         }
         let id = UUID()
         taskID = id
@@ -909,16 +1217,20 @@ public struct SuggestedProjectDecision: Equatable {
                     self.streamingReply += delta
                 }
                 let reply: String
-                if let respond { reply = try await respond(pending, onDelta) }
+                if let respond {
+                    try await validate(pending)
+                    reply = try await respond(pending, onDelta)
+                }
                 else {
                     reply = try await connection.respond(input: pending.input, instructions: pending.instructions,
                         model: pending.model, effort: pending.effort,
-                        authorizationRevision: pending.authorizationRevision, onDelta: onDelta)
+                        authorizationRevision: pending.authorizationRevision, validate: { try await self.validate(pending) }, onDelta: onDelta)
                 }
                 try Task.checkCancellation()
                 guard pending.authorizationRevision == connection.authorizationRevision else {
                     throw MaieError.message("Connection changed. Review the request again.")
                 }
+                if confirmingScope { approvedSendScopes[pending.projectID] = pending.sendScope }
                 var updatedDiscussion = discussions[pending.projectID, default: ProjectDiscussion()]
                 var assistantMsg = ProjectMessage(
                     role: "assistant",
@@ -929,16 +1241,27 @@ public struct SuggestedProjectDecision: Equatable {
                 )
                 assistantMsg.memorySources = pending.memoryContext.isEmpty ? nil : pending.memoryContext
                 if !pending.secondOpinion {
-                    updatedDiscussion.messages.append(pending.message)
+                    var message = pending.message
+                    message.sessionSource = pending.excerpt?.pin.label
+                    updatedDiscussion.messages.append(message)
                     updatedDiscussion.composer = ""
+                    updatedDiscussion.typedOnly = false
                     updatedDiscussion.checkpoint = ""
                     updatedDiscussion.screenshot = nil
                 }
                 updatedDiscussion.messages.append(assistantMsg)
+                if pending.excerpt != nil {
+                    cancelSessionRead()
+                    sessionStatus = "Pinned"
+                }
                 persistReply(updatedDiscussion, for: pending.projectID)
+                if let change = pending.preferenceChange, error.isEmpty { applyPreference(change) }
                 roleOverride = nil
             } catch {
-                if !Task.isCancelled { self.error = error.localizedDescription }
+                if !Task.isCancelled {
+                    if pending.excerpt != nil { cancelSessionRead() }
+                    self.error = error.localizedDescription
+                }
             }
         }
     }
@@ -954,11 +1277,11 @@ public struct SuggestedProjectDecision: Equatable {
     /// Asks the model to draft a reviewable decision summary from the current project discussion.
     /// Never auto-saves a decision; the user reviews and saves explicitly.
     public func suggestDecisionFromDiscussion() {
-        guard let project, !isThinking, !connection.busy else { return }
+        guard let project, !checkingSession, !isThinking, !connection.busy else { return }
         let current = discussion
         guard !current.messages.isEmpty else { return }
         guard connection.isConnected, connection.currentModel != nil else {
-            error = "Open Connection, connect a provider, and choose an available model first."
+            error = "Open Connection, sign in with ChatGPT and choose an available model first."
             return
         }
         let id = UUID()
@@ -999,6 +1322,7 @@ public struct SuggestedProjectDecision: Equatable {
     }
 
     public func stopResponse() {
+        cancelSessionRead()
         task?.cancel()
         task = nil
         taskID = nil

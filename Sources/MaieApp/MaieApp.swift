@@ -111,7 +111,7 @@ final class ThinkingPanel: NSWindow {
         store.projectHasMemory = { [weak self] folder in
             guard let self, let project = self.projects.projectMatching(folder: folder) else { return false }
             return project.recallHistory == true ||
-                FileManager.default.fileExists(atPath: self.projects.memory(for: project.id).document.path)
+                self.projects.memory(for: project.id).hasDocument
         }
         store.projectMemoryProvider = { [weak self] folder, query in
             guard let self, let project = self.projects.projectMatching(folder: folder) else { return "" }
@@ -139,7 +139,6 @@ final class ThinkingPanel: NSWindow {
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(item("Show Maie", #selector(show), "0"))
-        appMenu.addItem(item("New Chat", #selector(newChat), "n"))
         appMenu.addItem(item("Discuss", #selector(focusDiscussion), "j"))
         appMenu.addItem(item("Close Window", #selector(closeWindow), "w"))
         appMenu.addItem(item("Minimize", #selector(minimizeWindow), "m"))
@@ -228,9 +227,6 @@ final class ThinkingPanel: NSWindow {
     @objc private func minimizeWindow() { panel.performMiniaturize(nil) }
 
     private func hide() { panel.orderOut(nil) }
-    @objc private func newChat() {
-        NotificationCenter.default.post(name: .maieNewChat, object: nil)
-    }
     @objc private func focusDiscussion() {
         guard store.activeRequest != nil || store.showsProjectDiscussion else { return }
         show()
@@ -238,9 +234,6 @@ final class ThinkingPanel: NSWindow {
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if menuItem.action == #selector(newChat) {
-            return store.showsProjectDiscussion && projects.discussion.hasContent
-        }
         return menuItem.action != #selector(focusDiscussion) || store.activeRequest != nil || store.showsProjectDiscussion
     }
 

@@ -4,7 +4,6 @@ import SwiftUI
 
 extension Notification.Name {
     static let maieFocusDiscussion = Notification.Name("maie.focusDiscussion")
-    static let maieNewChat = Notification.Name("maie.newChat")
 }
 
 private struct ConversationScrollState: Equatable {
@@ -114,6 +113,7 @@ final class MainPresentation: ObservableObject {
     @Published var showsSessions = false
     @Published var showsConnection = false
     @Published var showsDecisions = false
+    @Published var personalizing = false
     @Published var memoryTarget: MemoryTarget?
     @Published var decisionsTab = 0
     @Published var briefDraft = ""
@@ -218,6 +218,7 @@ struct MainView: View {
                         _ = store.showPendingQuestion(notice)
                     },
                     onRemember: { target in presentation.memoryTarget = target },
+                    onPersonalize: { presentation.personalizing = true },
                     onEditDecision: { target in
                         presentation.editDecision = target
                     }
@@ -258,9 +259,9 @@ struct MainView: View {
         .onAppear {
             if !presentation.initializedMode {
                 presentation.initializedMode = true
-                // Open directly into a live Claude question if one is waiting; otherwise the last active project.
-                if store.pendingQuestions.isEmpty && projects.project != nil {
-                    store.showsProjectDiscussion = true
+                if store.pendingQuestions.isEmpty {
+                    if projects.project == nil { projects.openGeneral() }
+                    store.showsProjectDiscussion = projects.project != nil
                 }
             }
             if automaticallyShowConnection && !connection.isConnected {
@@ -270,11 +271,6 @@ struct MainView: View {
         .onReceive(NotificationCenter.default.publisher(for: .maieFocusDiscussion)) { _ in
             guard !store.showsProjectDiscussion else { return }
             presentation.discussionOpen = true; focus = .discussion
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .maieNewChat)) { _ in
-            if store.showsProjectDiscussion && projects.discussion.hasContent {
-                projects.newDiscussion()
-            }
         }
         .onChange(of: store.showsProjectDiscussion) { _ in store.preview = nil; focus = nil }
         .onChange(of: store.activeRequestID) { _ in focus = nil }
@@ -290,6 +286,9 @@ struct MainView: View {
         }
         .onChange(of: presentation.showsPreview) { value in if !value { store.preview = nil } }
         .popover(isPresented: $presentation.showsPreview, arrowEdge: .trailing) { payloadPreview }
+        .sheet(isPresented: $presentation.personalizing) {
+            PersonalMemoryView(store: projects)
+        }
         .sheet(item: $presentation.memoryTarget) { target in
             ProjectMemoryView(store: projects, target: target)
         }
@@ -303,7 +302,7 @@ struct MainView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removes \(projects.project?.name ?? "this project") and its decisions, Memory.md, chats and archives. Linked folders and pinned files are kept.")
+            Text("Removes \(projects.project?.name ?? "this project") and its decisions, Memory.md, chats and archives. Linked folders, portable Markdown and pinned files are kept.")
         }
         .alert("Delete this session?", isPresented: $presentation.confirmsDelete) {
             Button("Delete session", role: .destructive) {
@@ -460,34 +459,9 @@ struct MainView: View {
                     presentation.memoryTarget = MemoryTarget(project: project)
                 }.buttonStyle(.plain).font(.system(size: MaieType.small, weight: .medium)).foregroundStyle(theme.accent)
                     .disabled(projects.isThinking)
-                // Memory replaces the brief and decisions; the editor stays only for projects that still have them.
-                if !project.brief.isEmpty || !project.pinnedFiles.isEmpty || !project.decisions.isEmpty {
-                    Button {
-                        projects.select(project.id)
-                        presentation.briefDraft = project.brief
-                        presentation.showsDecisions.toggle()
-                    } label: {
-                        let included = projects.includedDecisions(for: project).count
-                        let total = project.decisions.count
-                        let hasBrief = !project.brief.isEmpty || !project.pinnedFiles.isEmpty
-                        Image(systemName: "doc.text")
-                            .accessibilityLabel("Brief and decisions")
-                            .help("Brief and decisions (\(included) included)")
-                            .foregroundStyle((total > 0 || hasBrief) ? theme.ink : theme.muted)
-                    }
-                    .buttonStyle(.plain)
-                    .popover(isPresented: $presentation.showsDecisions, arrowEdge: .bottom) {
-                        decisionsPopover(project)
-                    }
-                }
             }
 
-            if store.showsProjectDiscussion && projects.discussion.hasContent {
-                Button("New chat") { projects.newDiscussion() }
-                    .disabled(projects.isThinking || projects.discussion.messages.isEmpty)
-                    .buttonStyle(.plain).font(.system(size: MaieType.small)).foregroundStyle(theme.muted)
-                    .help("Archive this chat (⌘N)")
-            } else if !store.showsProjectDiscussion {
+            if !store.showsProjectDiscussion {
                 Button { presentation.showsSessions.toggle() } label: {
                     HStack(spacing: 3) {
                         Text("Sessions")
@@ -515,9 +489,18 @@ struct MainView: View {
 
     private var unifiedProjectMenu: some View {
         Menu {
-            if !projects.projects.isEmpty {
+            Button {
+                projects.openGeneral()
+                store.showsProjectDiscussion = true
+            } label: {
+                if currentProject?.isGeneral == true {
+                    Label("General", systemImage: "checkmark")
+                } else { Text("General") }
+            }
+            let named = projects.projects.filter { !$0.isGeneral }
+            if !named.isEmpty {
                 Section("Projects") {
-                    ForEach(projects.projects) { project in
+                    ForEach(named) { project in
                         let waiting = project.folder.map { !store.pendingQuestionsMatching(folder: $0).isEmpty } ?? false
                         let isSelected = currentProject?.id == project.id && (store.showsProjectDiscussion || project.folder != nil)
                         Button {
@@ -560,7 +543,14 @@ struct MainView: View {
                 presentation.showsNewProject = true
             }
             Button("Add Folder…", action: chooseFolderToAdd)
-            if let project = projects.project, store.showsProjectDiscussion {
+            Button("Personalization…") { presentation.personalizing = true }
+                .disabled(projects.isThinking || !store.busySessionIDs.isEmpty)
+            if let project = projects.project, store.showsProjectDiscussion, !project.isGeneral {
+                Button("Project sources…") {
+                    presentation.briefDraft = project.brief
+                    presentation.decisionsTab = 1
+                    presentation.showsDecisions = true
+                }
                 Button("Rename Project…") {
                     presentation.newProjectName = project.name
                     presentation.renamingProjectID = project.id
@@ -579,14 +569,21 @@ struct MainView: View {
         }
         .menuStyle(.borderlessButton).frame(maxWidth: 180, alignment: .leading)
         .help(currentProject?.folder ?? workspaceTitle)
+        .popover(isPresented: $presentation.showsDecisions, arrowEdge: .bottom) {
+            if let project = projects.project { decisionsPopover(project) }
+        }
     }
 
     private var emptyWelcome: some View {
         VStack(alignment: .leading, spacing: 14) {
             Spacer()
             Text("Room to think.").font(.system(size: 28, design: .serif))
-            Text("Create a project for notes and decisions, or open a local folder to pair with Claude Code.")
-                .font(.system(size: MaieType.body)).foregroundStyle(theme.muted)
+            Text("Create a project or open a local folder to pair with Claude Code.")
+            Button("Open General") {
+                projects.openGeneral()
+                store.showsProjectDiscussion = true
+            }
+            if !projects.error.isEmpty { Text(projects.error).foregroundStyle(.orange) }
             HStack(spacing: 10) {
                 Button("New Project…") {
                     presentation.newProjectName = ""
@@ -619,7 +616,7 @@ struct MainView: View {
             Text(renaming ? "The linked folder, memory and chats stay the same." :
                  "Give your project a name. You can link a local folder later if you want.")
                 .font(.system(size: MaieType.text)).foregroundStyle(.secondary)
-            TextField("Project name (e.g. PAES)", text: $presentation.newProjectName)
+            TextField("Project name (e.g. Trailmap)", text: $presentation.newProjectName)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { createNamedProject() }
             HStack {
@@ -1061,29 +1058,6 @@ struct MainView: View {
                         MarkdownView(source: message.text)
                     }
                     if let sources = message.memorySources { MemorySources(text: sources) }
-                    if message.id == messages.last?.id &&
-                        message.role == "assistant" &&
-                        message.isSecondOpinion != true &&
-                        message.kind != "second-opinion" &&
-                        !store.busySessionIDs.contains(session.id) &&
-                        !connection.busy {
-                        let recommended = message.suggestSecondOpinion == true || store.currentRouting.suggestSecondOpinion
-                        let challengerName = connection.modelName(for: connection.modelID(for: .challenger))
-                        Button { store.requestSecondOpinion() } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "arrow.triangle.branch").font(.system(size: MaieType.caption))
-                                Text(recommended ? "Second opinion recommended" : "Second opinion")
-                                    .font(.system(size: MaieType.small, weight: recommended ? .medium : .regular))
-                            }
-                            .padding(.horizontal, 9).padding(.vertical, 4)
-                            .background(recommended ? theme.accent.opacity(0.14) : theme.surface, in: Capsule())
-                            .overlay(Capsule().stroke(recommended ? theme.accent.opacity(0.35) : theme.line, lineWidth: 1))
-                            .foregroundStyle(recommended ? theme.accent : theme.muted)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Ask \(challengerName) · \(connection.usageLabel(for: connection.modelID(for: .challenger)))")
-                        .padding(.top, 4)
-                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(message.role == "user" ? 12 : 0)
@@ -1115,12 +1089,7 @@ struct MainView: View {
         let canSend = !request.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.busySessionIDs.contains(session.id)
         return VStack(alignment: .leading, spacing: compact ? 4 : 7) {
             HStack {
-                ModelPicker(
-                    connection: connection,
-                    routing: store.currentRouting,
-                    roleOverride: store.roleOverride,
-                    onSelectRole: { store.overrideRole($0) }
-                ).disabled(!store.busySessionIDs.isEmpty)
+                ModelPicker(connection: connection).disabled(!store.busySessionIDs.isEmpty)
                 Spacer()
             }
             HStack(alignment: .bottom, spacing: 8) {
@@ -1231,7 +1200,7 @@ struct MainView: View {
         VStack(alignment: .leading, spacing: 12) {
             if let preview = store.preview {
                 Text(preview.secondOpinion ? "Second opinion" : preview.action.title).font(.system(size: 20, design: .serif))
-                Text("\(preview.modelLabel)\(preview.role == .challenger ? " (Challenger)" : "") · \(preview.billing)")
+                Text("\(preview.modelLabel) · \(preview.billing)")
                     .font(.system(size: MaieType.small)).foregroundStyle(.secondary)
                 Text("\(preview.effort.label) · \(connection.usageLabel(for: preview.model))")
                     .font(.system(size: MaieType.small)).foregroundStyle(.secondary)

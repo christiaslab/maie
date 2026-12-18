@@ -20,6 +20,13 @@ import MaieCore
     }
 
     static func main() {
+        if CommandLine.arguments.dropFirst() == ["--session"] {
+            // Lifecycle events never enter the question bridge or write to Claude.
+            let parent = getppid()
+            let data = FileHandle.standardInput.readData(ofLength: 65_537)
+            if getppid() == parent { try? SessionRegistry().receive(data, parent: parent) }
+            return
+        }
         let result = run()
         do {
             // Exactly one output attempt. An output failure must never append another decision.

@@ -189,6 +189,12 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="m-br-") as temporary:
     bridge.start()
 
     try:
+        # Lifecycle mode cannot approve, answer or even open a bridge connection.
+        silent = subprocess.run([str(BINARY), "--session"], check=True, timeout=5,
+                                env=dict(os.environ, MAIE_DATA_DIR=str(root)), capture_output=True,
+                                input=json.dumps(payload("fixture", "tool")).encode())
+        assert not silent.stdout and not silent.stderr and not bridge.connections
+
         # 1. Concurrent routing + exact Unicode/shell text + receipts
         first = start(root, "session-first", "tool-first")
         second = start(root, "session-second", "tool-second")

@@ -167,7 +167,9 @@ public struct ConnectionServices {
 
     private func restoreEffort() {
         let saved = preferences?.string(forKey: "maie.effort." + selectedModel).flatMap(ReasoningEffort.init(rawValue:))
-        selectedEffort = saved.flatMap { effortChoices.contains($0) ? $0 : nil } ?? currentModel?.defaultEffort ?? .modelDefault
+        let preferred: ReasoningEffort = route == .chatGPTPlan && currentModel?.offersAstraHigh == true
+            ? .high : currentModel?.defaultEffort ?? .modelDefault
+        selectedEffort = saved.flatMap { effortChoices.contains($0) ? $0 : nil } ?? preferred
     }
 
     public func selectEffort(_ effort: ReasoningEffort) {
@@ -262,6 +264,8 @@ public struct ConnectionServices {
             try save(saved)
             invalidateAuthorization()
             account = saved; selectedAccountID = issued; route = .chatGPTPlan; verified = false; needsReauth = false
+            models = []
+            selectedModel = ""
             if !accounts.contains(where: { $0.id == issued }) {
                 accounts.append(AccountLabel(id: issued, email: saved.email, subject: subject))
                 try LocalStorage.write(accounts, to: labelsURL)
@@ -375,15 +379,20 @@ public struct ConnectionServices {
                 setRoleModel(defaults.challenger, for: .challenger)
             }
         case .chatGPTPlan:
+            let revision = authorizationRevision
             var request = URLRequest(url: URL(string: OpenAIWire.resource + "/models")!)
             request.setValue("Bearer \(try await bearer())", forHTTPHeaderField: "Authorization")
             let value = try OpenAIWire.json(await services.request(request))
+            guard revision == authorizationRevision, route == .chatGPTPlan else {
+                throw MaieError.message("Account changed. Refresh models again.")
+            }
             models = (value["models"] as? [[String: Any]] ?? []).compactMap {
                 guard $0["visibility"] as? String == "list", let slug = $0["slug"] as? String,
                       let name = $0["display_name"] as? String else { return nil }
                 let advertised = ($0["supported_reasoning_levels"] as? [[String: Any]])?
                     .compactMap { ($0["effort"] as? String).flatMap(ReasoningEffort.init(rawValue:)) }
-                return ModelChoice(id: slug, name: name, supportedEfforts: advertised?.isEmpty == false ? advertised : nil)
+                guard !slug.isEmpty, !name.isEmpty else { return nil }
+                return ModelChoice(id: slug, name: name, supportedEfforts: advertised?.isEmpty == false ? advertised : [.modelDefault])
             }
         case .openAIAPI:
             var request = URLRequest(url: URL(string: OpenAIWire.resource + "/models")!)
@@ -417,13 +426,24 @@ public struct ConnectionServices {
         let preferred = preferences?.string(forKey: "maie.selectedModel.\(route.rawValue)")
             ?? preferences?.string(forKey: "maie.selectedModel")
             ?? selectedModel
-        selectedModel = models.first { $0.id == preferred }?.id
-            ?? (route == .openRouter && !architectModelID.isEmpty ? models.first { $0.id == architectModelID }?.id : nil)
-            ?? models.first { $0.id == "gpt-6.1-sol" }?.id
-            ?? models.first?.id ?? ""
+        if route == .chatGPTPlan {
+            if preferred.isEmpty {
+                selectedModel = models.first(where: \.offersAstraHigh)?.id ?? ""
+            } else {
+                selectedModel = models.first { $0.id == preferred }?.id ?? ""
+            }
+        } else {
+            selectedModel = models.first { $0.id == preferred }?.id
+                ?? (route == .openRouter && !architectModelID.isEmpty ? models.first { $0.id == architectModelID }?.id : nil)
+                ?? models.first?.id ?? ""
+        }
         verified = false
         guard !models.isEmpty else { throw MaieError.message("No eligible models returned for this connection.") }
-        setStatus("Models updated.", visible: false)
+        if selectedModel.isEmpty {
+            setStatus(preferred.isEmpty ? "Choose an available model." : "Your previous model is unavailable. Choose a model.", visible: true)
+        } else {
+            setStatus("Models updated.", visible: false)
+        }
     }
 
     public func refreshModels() async {
@@ -550,7 +570,9 @@ public struct ConnectionServices {
     public func respond(input: [[String: Any]], instructions: String, structuredDraft: Bool = false,
                         model: String? = nil, effort: ReasoningEffort? = nil,
                         authorizationRevision expectedRevision: UUID? = nil,
+                        validate: (@MainActor () async throws -> Void)? = nil,
                         onDelta: (@MainActor (String) -> Void)? = nil) async throws -> String {
+        guard route == .chatGPTPlan else { throw MaieError.message("Connect your ChatGPT plan to discuss with Maie.") }
         if let expectedRevision, expectedRevision != authorizationRevision {
             throw MaieError.message("Connection changed. Review your request again.")
         }
@@ -562,6 +584,12 @@ public struct ConnectionServices {
             let token = try await bearer(forceRefresh: forceRefresh)
             try Task.checkCancellation()
             if let expectedRevision, expectedRevision != authorizationRevision {
+                throw MaieError.message("Connection changed. Review your request again.")
+            }
+            try await validate?()
+            try Task.checkCancellation()
+            guard route == activeRoute, models.contains(choice),
+                  expectedRevision == nil || expectedRevision == authorizationRevision else {
                 throw MaieError.message("Connection changed. Review your request again.")
             }
             return try ProviderWire.streamingRequest(route: activeRoute, token: token, model: choice,

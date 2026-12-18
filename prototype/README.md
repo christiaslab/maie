@@ -15,50 +15,102 @@ reopen it.
 
 ## Connection
 
-Open **Connection** and pick a provider explicitly:
-
-- **OpenRouter:** One API key for Claude, GPT, Gemini, and free models with
-  live token pricing. Pick the main model, and a **Challenger** model for
-  1-click **Second opinion**.
-- **ChatGPT plan:** Click **Continue with ChatGPT**, complete sign-in in your
-  browser and choose a model.
-- **Claude / OpenAI API key:** Enter a key to activate separate API billing.
-  Errors never switch routes. Restart returns to the ChatGPT route.
-- **Local:** Enter an endpoint URL (e.g. `http://localhost:11434/v1` for Ollama
-  or `https://…` for a remote server), optional API key, and optional model name.
-
-The **Manage usage** link opens the matching billing page for your active
-route. Enter your Mac password only in the system Keychain dialog.
+Open **Connection**, choose **Continue with ChatGPT** and complete sign-in
+in your browser. The app uses your ChatGPT plan only. **Refresh models** reads
+the available models for this account. With no saved selection, Maie prefers
+GPT-6.3 Astra at High when the account lists both. Otherwise, choose a model.
+If a saved model disappears, Maie waits for a new selection. Check the model,
+reasoning effort and billing before sending.
 
 ## Project discussion
 
-1. Open **Projects → Choose Folder…**. Separate Git worktrees have separate
-   decisions and discussions. You can remove a project from the project menu.
-2. Paste (**Paste**) a screenshot, Finder-copied image file, or text checkpoint,
-   or drag and drop files directly onto the window.
-3. Press Enter or click the send arrow. The first message per project, any
-   change in route or included decisions, and every message carrying a new
-   attachment opens **Review Message** first. Plain-text follow-ups in an
-   approved scope send directly (use the eye icon to review any message).
-4. Keep decisions in **Memory**. Projects that already have a brief or saved
-   decisions show a document icon to edit or remove them.
-5. Use **New chat** to archive sent messages. Open **Memory → History** to
-   inspect earlier conversations and revisions.
+1. Ask in **General** or choose **New Project** or **Add Folder** in the project
+   menu. Each has a separate conversation. Link a folder to use Herdr.
+2. Ask independently, paste a screenshot or drop a UTF-8 note, code file or
+   diff up to 24 KiB. Use **Project sources** to manage pinned Markdown files
+   and earlier briefs and decisions.
+3. Press Enter or click the send arrow. Review the first message, changed
+   scope and each new attachment. Plain-text follow-ups in an approved scope
+   send directly. Use the eye button to preview any message.
+4. Direct keyboard answer-length corrections in English or Greek (such as
+   "I prefer shorter answers") offer **Send only** or **Send & save** in the
+   preview. General updates `preferences.md`; named projects update their own
+   project notes. Approved changes apply only after a successful reply and can
+   be reverted with **Undo**.
+5. Ask for a refined prompt. **Copy prompt** copies just the proposal to the
+   clipboard. Maie never types it into a terminal.
+6. Keep personal notes in **Personalization** and project decisions in
+   **Memory**. Long chats roll over automatically. Open **Memory → History**
+   or **Personalization → History** to inspect earlier versions.
+
+## Herdr session
+
+Experimental support targets a local terminal in `~/.local/bin/herdr-core`
+with Claude Code running in the linked folder. Enable the two passive
+[Claude lifecycle hooks](https://code.claude.com/docs/en/hooks#sessionstart)
+once per project. Preview the change first. The second command writes
+`.claude/settings.local.json` in the selected project.
+
+```sh
+python3 prototype/setup-hook.py --herdr --project /absolute/path/to/your-project
+python3 prototype/setup-hook.py --herdr --project /absolute/path/to/your-project --apply
+```
+
+Start a fresh Claude session. In the linked project, choose **Pin Herdr
+session** and enter its local address (for example `t7`). Pinning records
+identity only. Type your question and click **Read once** to attach the
+latest text and matches for your question. Inspect **Review excerpt**, then
+review the message before sending. The source label remains in chat.
+Replies may quote the excerpt. No transcript is automatically attached to
+follow-ups.
+
+Click the pin to change or remove it. Checks run on demand. A saved pin
+starts disconnected on restart. If the process, session or transcript
+changes, read again or explicitly pin the new session. Independent chat
+still works. Only standard local Claude transcript paths are supported.
+Shell wrappers or a different working directory may prevent a match.
+This integration has only been tested with synthetic sessions.
+
+To stop recording session metadata, remove these hooks and restart Claude.
+The separate question hook is unaffected.
+
+```sh
+python3 prototype/setup-hook.py --herdr --project /absolute/path/to/your-project --remove --apply
+```
+
+## Personalization
+
+1. Open **Personalization** (from the project menu or an empty chat) to edit
+   `preferences.md` and `personality.md` (UTF-8, 8 KiB each), or run the
+   optional **Personal interview…** to add answers to an editable draft.
+   Personal notes apply to **General** and every project chat, never to Claude
+   question hooks. Only you can save changes to `personality.md`.
+2. By default, personal and project notes stay in private app storage. To keep
+   them as ordinary Markdown in an Obsidian-compatible folder, choose
+   **Personalization → Choose folder…**. Maie reads and writes only
+   `preferences.md`, `personality.md`, and `project-<UUID>.md` for named
+   projects. General memory, revision history and chat archives stay in private
+   storage. Switching folders never migrates files automatically; choosing
+   **Disconnect** returns to private notes. Keep credentials, transcripts and
+   employer or client data out of any synced folder.
 
 ## Project memory
 
-1. Choose a project. Open **Memory → Copy handoff prompt** and paste the prompt
-   into an existing ChatGPT conversation. Replace the template in the editor
-   with the reviewed Markdown reply. Keep the three heading names unchanged.
-   Signing in to ChatGPT does not import history.
+1. Choose a project and open **Memory**. Use **Copy handoff prompt** to request
+   a concise handoff from an existing chat, **Import handoff…** to merge a
+   reviewed `.md` file into the draft (combining `## Active`, `## Exploring`
+   and `## Superseded` sections without duplicating headings), or **Project
+   interview…** to fill gaps in the draft. Signing in to ChatGPT does not
+   import history.
 2. Keep confirmed guidance under `## Active`, open ideas under `## Exploring`
    and old decisions under `## Superseded`. Use **Save memory** to confirm.
-   **Show in Finder** locates the editable file (UTF-8, 16 KiB maximum).
-3. Expand **Project memory supplied** under a reply to inspect the context
-   sent. Hover a reply to show **Remember…**, which opens an editable quote
-   under Exploring. Edit it and save explicitly or cancel.
-4. To share a personal principle across projects, pin the same approved
-   Markdown file in each project's **Brief & Docs**. Maie only reads it.
+   **Show in Finder** locates the editable file (UTF-8, 16 KiB maximum). If a
+   note changed on disk while you were editing, Maie keeps your unsaved draft
+   and shows the disk version so you can load it or merge before saving.
+3. Expand **Memory supplied** under a reply to inspect the context sent. Hover
+   a reply to show **Remember…** (or **Review memory suggestion…** when a reply
+   ends with a `Memory candidate:` line), which opens an editable quote under
+   Exploring. Edit it and save explicitly or cancel.
 
 Decisions and project discussion text survive restart; screenshots stay in
 memory and are sent once with their reviewed message.

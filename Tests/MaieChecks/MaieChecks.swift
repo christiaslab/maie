@@ -70,6 +70,10 @@ private func shortTempDir(_ prefix: String) throws -> URL {
 
 @main struct MaieChecks {
     @MainActor static func main() async throws {
+        try checkMemoryDrafts()
+        try await checkPortableMemory()
+        try await checkPreferenceCorrections()
+        try await checkHerdr()
         checkMarkdownBlocksAndInertLinks()
         checkUTF8SafeTruncation()
         checkWindowZoom()
@@ -426,7 +430,7 @@ private func shortTempDir(_ prefix: String) throws -> URL {
     @MainActor static func checkProjectBriefPinnedDocsAndSecondOpinion() async throws {
         let root = try shortTempDir("maie-brief")
         defer { try? FileManager.default.removeItem(at: root) }
-        let repo = root.appendingPathComponent("paes-repo")
+        let repo = root.appendingPathComponent("sample-repo")
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         let handoff = repo.appendingPathComponent("HANDOFF.md")
         try "# Handoff\nKeep trusted verifier strict.".write(to: handoff, atomically: true, encoding: .utf8)
@@ -481,8 +485,10 @@ private func shortTempDir(_ prefix: String) throws -> URL {
         check(projects.discussion.messages.last?.text.hasPrefix("Primary architecture reply.") == true)
         check(projects.discussion.messages.last?.suggestSecondOpinion == true)
 
-        // Explicit 1-click Second Opinion calls Challenger
+        // Even legacy actions must confirm a model change.
         projects.requestSecondOpinion()
+        check(projects.previewNeedsConfirmation)
+        projects.sendPreview()
         for _ in 0..<200 where projects.isThinking { await Task.yield() }
         check(capturedModels == [archModel.id, chalModel.id])
         check(projects.discussion.messages.last?.isSecondOpinion == true)
@@ -528,7 +534,7 @@ private func shortTempDir(_ prefix: String) throws -> URL {
         check(claudeModels == [archModel.id, chalModel.id])
         check(sessions.activeSession?.discussionMessages.last?.isSecondOpinion == true)
         check(sessions.activeRequest?.draft.isEmpty == true, "Second opinion must never modify the draft")
-        print("PASS: Project brief, pinned docs, role routing, and 1-click Second opinion")
+        print("PASS: Project brief, pinned docs and legacy model-change review")
     }
 
     @MainActor static func checkProjectMultipleDecisionsPersistenceAndScopeReview() async throws {
@@ -653,10 +659,10 @@ private func shortTempDir(_ prefix: String) throws -> URL {
         check(legacyStore.projects.first?.decisions.first?.text == "Legacy decision")
 
         // Standalone named project (no disk folder required)
-        check(restored.createProject(named: "PAES"))
-        check(restored.project?.name == "PAES" && restored.project?.folder == nil)
+        check(restored.createProject(named: "Trailmap"))
+        check(restored.project?.name == "Trailmap" && restored.project?.folder == nil)
         let reloadedNamed = ProjectStore(connection: connection, file: history)
-        check(reloadedNamed.projects.contains { $0.name == "PAES" && $0.folder == nil })
+        check(reloadedNamed.projects.contains { $0.name == "Trailmap" && $0.folder == nil })
         print("PASS: Projects multiple decisions, named projects, persistence, deletion, legacy migration, and scope review")
     }
 
@@ -968,7 +974,7 @@ private func shortTempDir(_ prefix: String) throws -> URL {
             prefs.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: root)
         }
-        let repo = root.appendingPathComponent("paes-repo")
+        let repo = root.appendingPathComponent("sample-repo")
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
 
         let connection = OpenAIConnection(loadSaved: false)
@@ -978,28 +984,28 @@ private func shortTempDir(_ prefix: String) throws -> URL {
 
         let projectsFile = root.appendingPathComponent("projects.json")
         let projects = ProjectStore(connection: connection, file: projectsFile, preferences: prefs)
-        check(projects.createProject(named: "PAES"))
-        let paesID = projects.project!.id
+        check(projects.createProject(named: "Trailmap"))
+        let projectID = projects.project!.id
         check(projects.project?.folder == nil)
-        check(projects.linkFolder(repo, to: paesID))
-        check(projects.projectMatching(folder: repo.path)?.id == paesID)
+        check(projects.linkFolder(repo, to: projectID))
+        check(projects.projectMatching(folder: repo.path)?.id == projectID)
         // Relinking a folder-named project keeps its visible name; rename is explicit.
         let legacy = root.appendingPathComponent("legacy-name")
-        let trial = root.appendingPathComponent("trial-worktree")
+        let relinked = root.appendingPathComponent("sample-worktree")
         try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: trial, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: relinked, withIntermediateDirectories: true)
         projects.open(legacy)
         let legacyID = projects.project!.id
-        check(projects.project?.name == "legacy-name" && projects.linkFolder(trial, to: legacyID))
-        check(projects.project?.name == "legacy-name" && projects.projectMatching(folder: trial.path)?.id == legacyID)
-        check(projects.renameProject(legacyID, to: "  Trial  ") && projects.project?.name == "Trial")
-        check(!projects.renameProject(legacyID, to: " ") && projects.project?.name == "Trial")
-        projects.select(paesID)
-        check(projects.saveDecision(title: "Transport", text: "Always use Unix sockets for local hooks.", for: paesID))
+        check(projects.project?.name == "legacy-name" && projects.linkFolder(relinked, to: legacyID))
+        check(projects.project?.name == "legacy-name" && projects.projectMatching(folder: relinked.path)?.id == legacyID)
+        check(projects.renameProject(legacyID, to: "  Renamed  ") && projects.project?.name == "Renamed")
+        check(!projects.renameProject(legacyID, to: " ") && projects.project?.name == "Renamed")
+        projects.select(projectID)
+        check(projects.saveDecision(title: "Transport", text: "Always use Unix sockets for local hooks.", for: projectID))
 
         // Restoring remembers last selected project
         let reopened = ProjectStore(connection: connection, file: projectsFile, preferences: prefs)
-        check(reopened.projectID == paesID)
+        check(reopened.projectID == projectID)
 
         // Opt-in project decisions inside Claude discussion: off by default, requires fresh confirmation when enabled
         var sends = 0
