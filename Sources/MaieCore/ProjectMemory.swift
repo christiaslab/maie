@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Only these references in projects.json are eligible for recall. No directory scans.
@@ -15,14 +16,41 @@ public struct ProjectArchive: Codable, Identifiable {
     }
 }
 
+public struct ProjectMemoryDraft: Equatable {
+    public let projectID: UUID
+    public let url: URL
+    public let original: String?
+    public var isPortable: Bool { location != nil }
+    let location: MarkdownFolder.Location?
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.projectID == rhs.projectID && lhs.url == rhs.url && lhs.location == rhs.location &&
+            lhs.original.map { Data($0.utf8) } == rhs.original.map { Data($0.utf8) }
+    }
+}
+
 public struct ProjectMemory {
     public static let limit = 16_384
     public static let template = "## Active\n\n\n## Exploring\n\n\n## Superseded\n"
+    public let projectID: UUID
     public let directory: URL
     private let root: URL
-    public var document: URL { directory.appendingPathComponent("Memory.md") }
+    private let location: MarkdownFolder.Location?
+    public var isPortable: Bool { location != nil }
+    private var localDocument: URL { directory.appendingPathComponent("Memory.md") }
+    public var document: URL {
+        location?.url.appendingPathComponent("project-\(directory.lastPathComponent).md") ?? localDocument
+    }
+    public var hasDocument: Bool {
+        (try? draft().original) != nil
+    }
+    public var hasContent: Bool {
+        (try? draft().original)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
 
-    init(file: URL, projectID: UUID) {
+    init(file: URL, projectID: UUID, location: MarkdownFolder.Location? = nil) {
+        self.projectID = projectID
+        self.location = location
         root = file.deletingLastPathComponent().appendingPathComponent("Projects", isDirectory: true)
         directory = root.appendingPathComponent(projectID.uuidString, isDirectory: true)
     }
@@ -41,26 +69,64 @@ public struct ProjectMemory {
         try LocalStorage.directory(directory)
     }
 
-    public func read() throws -> String {
-        try checkLocation(document)
-        guard FileManager.default.fileExists(atPath: document.path) else { return "" }
-        let info = try document.resourceValues(forKeys: [.isRegularFileKey])
-        guard info.isRegularFile == true else { throw MaieError.message("Memory.md must be a regular file.") }
-        let handle = try FileHandle(forReadingFrom: document)
-        defer { try? handle.close() }
-        let data = try handle.read(upToCount: Self.limit + 1) ?? Data()
-        guard data.count <= Self.limit, let text = String(data: data, encoding: .utf8) else {
-            throw MaieError.message("Memory.md must be UTF-8 and at most 16 KiB. Check the file in Finder.")
+    private func withLocalDirectory<T>(_ action: (Int32) throws -> T) throws -> T {
+        try checkLocation(localDocument)
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw MaieError.message("Could not open local project memory folder safely.") }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid() else {
+            throw MaieError.message("Could not open local project memory folder safely.")
         }
-        return text
+        return try action(fd)
     }
 
-    func write(_ text: String, replacing original: String) throws {
+    public func draft() throws -> ProjectMemoryDraft {
+        let text: String?
+        if let location {
+            text = try MarkdownFolder(location).read(document.lastPathComponent, limit: Self.limit)
+        } else {
+            try checkLocation(localDocument)
+            if FileManager.default.fileExists(atPath: directory.path) {
+                text = try withLocalDirectory { try MarkdownFolder.read("Memory.md", in: $0, limit: Self.limit) }
+            } else {
+                text = nil
+            }
+        }
+        return ProjectMemoryDraft(projectID: projectID, url: document, original: text, location: location)
+    }
+
+    public func read() throws -> String {
+        try draft().original ?? ""
+    }
+
+    func write(_ text: String, replacing snapshot: ProjectMemoryDraft) throws {
         guard text.utf8.count <= Self.limit else { throw MaieError.message("Shorten project memory to 16 KiB.") }
-        try prepare(document)
-        guard try read() == original else { throw MaieError.message("Memory changed on disk. Reopen it before saving.") }
-        try Data(text.utf8).write(to: document, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: document.path)
+        guard try draft() == snapshot else {
+            throw MaieError.message("Project memory changed on disk. Your draft is still here. Compare it with the current version.")
+        }
+        if let location {
+            try MarkdownFolder(location).write(text, name: document.lastPathComponent, replacing: snapshot.original, limit: Self.limit)
+            return
+        }
+        try prepare(localDocument)
+        try withLocalDirectory {
+            try MarkdownFolder.write(text, name: "Memory.md", in: $0, replacing: snapshot.original, limit: Self.limit)
+        }
+    }
+
+    func remove(replacing snapshot: ProjectMemoryDraft) throws {
+        guard let expected = snapshot.original else { return }
+        guard try draft() == snapshot else {
+            throw MaieError.message("Project memory changed on disk. Your external edits were kept.")
+        }
+        if let location {
+            try MarkdownFolder(location).remove(name: document.lastPathComponent, replacing: expected, limit: Self.limit)
+            return
+        }
+        try withLocalDirectory {
+            try MarkdownFolder.remove(name: "Memory.md", in: $0, replacing: expected, limit: Self.limit)
+        }
     }
 
     private func url(_ archive: ProjectArchive) -> URL {
@@ -68,7 +134,7 @@ public struct ProjectMemory {
     }
 
     func archive(_ messages: [ProjectMessage], revision: Bool = false) throws -> ProjectArchive {
-        let record = ProjectArchive(title: revision ? "Earlier Memory.md" : messages.first?.text ?? "Chat",
+        let record = ProjectArchive(title: revision ? "Earlier " + document.lastPathComponent : messages.first?.text ?? "Chat",
                                     revision: revision)
         try prepare(url(record))
         try LocalStorage.write(messages, to: url(record), limit: LocalStorage.defaultReadLimit)
@@ -86,12 +152,12 @@ public struct ProjectMemory {
     }
 
     func removeFiles(_ archives: [ProjectArchive]) throws {
-        try checkLocation(document)
+        try checkLocation(localDocument)
         for record in archives where FileManager.default.fileExists(atPath: url(record).path) {
             try remove(record)
         }
-        if FileManager.default.fileExists(atPath: document.path) {
-            try FileManager.default.removeItem(at: document)
+        if FileManager.default.fileExists(atPath: localDocument.path) {
+            try FileManager.default.removeItem(at: localDocument)
         }
         // Unknown files stay for the owner to inspect; only an empty project folder is removed.
         if (try? FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty) == true {
@@ -102,12 +168,20 @@ public struct ProjectMemory {
     /// The history section stays available locally for review, never as current guidance.
     public static func current(_ markdown: String) -> String {
         var excluded = false
+        var inFence = false
         return markdown.components(separatedBy: .newlines).filter { line in
-            // Rich-text copies from chat apps often bold headings, e.g. "## **Superseded**".
-            let heading = line.replacingOccurrences(of: "*", with: "")
-                .trimmingCharacters(in: .whitespaces).lowercased()
-            if heading == "## superseded" { excluded = true }
-            if heading == "## active" || heading == "## exploring" { excluded = false }
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                inFence.toggle()
+                return !excluded
+            }
+            if !inFence {
+                // Rich-text copies from chat apps often bold headings, e.g. "## **Superseded**".
+                let heading = line.replacingOccurrences(of: "*", with: "")
+                    .trimmingCharacters(in: .whitespaces).lowercased()
+                if heading == "## superseded" { excluded = true }
+                if heading == "## active" || heading == "## exploring" { excluded = false }
+            }
             return !excluded
         }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }

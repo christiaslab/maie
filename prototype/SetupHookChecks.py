@@ -103,6 +103,29 @@ class SetupChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             SETUP.configure(self.project, self.root / "missing")
 
+    def test_herdr_lifecycle_is_independent_and_reversible(self):
+        other = {"hooks": [{"type": "command", "command": "other-helper"}]}
+        self.seed({"hooks": {"SessionStart": [other]}})
+        self.configure()
+        before = self.settings.read_bytes()
+        self.assertTrue(SETUP.configure_herdr(self.project, self.helper))
+        self.assertEqual(self.settings.read_bytes(), before)
+        self.assertTrue(SETUP.configure_herdr(self.project, self.helper, apply=True))
+        hooks = json.loads(self.settings.read_text())["hooks"]
+        for event in ["SessionStart", "SessionEnd"]:
+            command = hooks[event][-1]["hooks"][0]["command"]
+            self.assertEqual(shlex.split(command), ["exec", str(self.helper), "--session"])
+        self.assertFalse(SETUP.configure_herdr(self.project, self.helper, apply=True))
+        self.assertTrue(SETUP.configure_herdr(self.project, self.helper, apply=True, uninstall=True))
+        self.assertEqual(self.settings.read_bytes(), before)
+
+    def test_herdr_conflict_does_not_partially_install(self):
+        self.seed({"hooks": {"SessionEnd": [{"hooks": [{"command": "exec /other/maie-hook --session"}]}]}})
+        before = self.settings.read_bytes()
+        with self.assertRaises(ValueError):
+            SETUP.configure_herdr(self.project, self.helper, apply=True)
+        self.assertEqual(self.settings.read_bytes(), before)
+
     def test_remove_hook_preserves_unrelated_settings(self):
         other = {"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "other-helper"}]}
         self.seed({"permissions": {"allow": ["Read"]}, "hooks": {"PreToolUse": [other]}})

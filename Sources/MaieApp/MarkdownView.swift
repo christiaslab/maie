@@ -6,6 +6,7 @@ import SwiftUI
 /// Never uses WebView; all inline links are stripped so replies stay inert data.
 struct MarkdownView: View {
     let source: String
+    var proposedPrompt: String?
     var fontSize: CGFloat = MaieType.body
 
     var body: some View {
@@ -70,24 +71,32 @@ struct MarkdownView: View {
             }
         case .codeBlock(let language, let code):
             VStack(alignment: .leading, spacing: 4) {
+                let prompt = language == "prompt"
                 HStack {
-                    Text(language ?? "code")
+                    Text(prompt ? "Proposed prompt" : language ?? "code")
                         .font(.system(size: MaieType.caption, weight: .medium)).foregroundStyle(.secondary)
                     Spacer()
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(code, forType: .string)
-                    } label: {
-                        Label("Copy", systemImage: "doc.on.doc")
-                            .font(.system(size: MaieType.caption))
+                    if !prompt || proposedPrompt == code.trimmingCharacters(in: .whitespacesAndNewlines) {
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(prompt ? proposedPrompt ?? "" : code, forType: .string)
+                        } label: {
+                            Label(prompt ? "Copy prompt" : "Copy", systemImage: "doc.on.doc")
+                                .font(.system(size: MaieType.caption))
+                        }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
                 }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    Text(code)
-                        .font(.system(size: max(11, fontSize - 1), design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                if prompt {
+                    Text(verbatim: code).font(.system(size: fontSize)).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(code)
+                            .font(.system(size: max(11, fontSize - 1), design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
             .padding(9)

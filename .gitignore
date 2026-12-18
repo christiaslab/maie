@@ -8,6 +8,7 @@ Sources/MaieCore/Generated/DiscussionSkills.generated.swift
 *.log
 __pycache__/
 HANDOFF.md
+docs/PRODUCT.md
 SOURCE-MANIFEST.sha256
 .claude/worktrees/
 *.pyc

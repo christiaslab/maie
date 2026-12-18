@@ -1,4 +1,4 @@
-"""Install or remove one project-local Maie hook without changing unrelated settings."""
+"""Install or remove project-local Maie hooks without changing unrelated settings."""
 import argparse
 import copy
 import json
@@ -160,14 +160,77 @@ def remove(project, apply=False):
     return True
 
 
+def configure_herdr(project, helper=HELPER, apply=False, uninstall=False):
+    """Manage only the two passive lifecycle events. Never install question handling here."""
+    helper = Path(helper).resolve()
+    if not uninstall and (not helper.is_file() or not os.access(helper, os.X_OK)):
+        raise ValueError("Build Maie first; the executable hook helper is missing.")
+    _, folder, settings, original, data = _read_settings(project)
+    before = copy.deepcopy(data)
+    if uninstall and "hooks" not in data:
+        return False
+    hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise ValueError("The hooks setting must be an object.")
+    command = "exec " + shlex.quote(str(helper)) + " --session"
+    desired = {"type": "command", "command": command, "timeout": 5}
+    for event in ("SessionStart", "SessionEnd"):
+        handlers = hooks.get(event, [])
+        if not isinstance(handlers, list):
+            raise ValueError(f"{event} must be a list.")
+        found = False
+        for handler in list(handlers):
+            if not isinstance(handler, dict) or not isinstance(handler.get("hooks"), list):
+                raise ValueError("Unexpected lifecycle hook structure.")
+            for hook in list(handler["hooks"]):
+                if not isinstance(hook, dict) or not isinstance(hook.get("command", ""), str):
+                    raise ValueError("Unexpected lifecycle hook command.")
+                words = shlex.split(hook.get("command", ""))
+                if words and words[0] == "exec":
+                    words = words[1:]
+                if not words or Path(words[0]).name != "maie-hook":
+                    continue
+                if found or hook != desired or set(handler) != {"hooks"}:
+                    raise ValueError(f"Review the existing Maie {event} hook before changing it.")
+                found = True
+                if uninstall:
+                    handler["hooks"].remove(hook)
+                    if not handler["hooks"]:
+                        handlers.remove(handler)
+        if not found and not uninstall:
+            hooks.setdefault(event, []).append({"hooks": [desired.copy()]})
+        if uninstall and found and not handlers:
+            hooks.pop(event)
+    if uninstall and not hooks and before["hooks"]:
+        data.pop("hooks")
+    if data == before:
+        return False
+    if len((json.dumps(data, indent=2, ensure_ascii=True) + "\n").encode()) > MAX_SETTINGS_BYTES:
+        raise ValueError("The updated settings would exceed the setup size limit.")
+    if apply:
+        _write_settings(folder, settings, original, data)
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True, type=Path, help="The Claude Code project directory")
     parser.add_argument("--helper", type=Path, default=HELPER, help="Path to the maie-hook executable")
+    parser.add_argument("--herdr", action="store_true", help="Manage session identity only, independently of AskUserQuestion")
     parser.add_argument("--remove", action="store_true", help="Remove the Maie hook instead of installing it")
     parser.add_argument("--apply", action="store_true", help="Write settings; otherwise preview only")
     args = parser.parse_args()
     try:
+        if args.herdr:
+            changed = configure_herdr(args.project, args.helper, args.apply, args.remove)
+            if not changed:
+                print("No changes to Maie session hooks.")
+            elif args.apply:
+                print("Maie session hooks updated. Restart Claude in the linked project.")
+            else:
+                action = "remove" if args.remove else "install"
+                print(f"Would {action} Maie SessionStart and SessionEnd hooks. Add --apply to write.")
+            return
         if args.remove:
             changed = remove(args.project, apply=args.apply)
         else:

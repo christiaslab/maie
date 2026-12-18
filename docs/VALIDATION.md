@@ -8,6 +8,9 @@ with no live models or real credentials.
 
 | Area | Coverage |
 | --- | --- |
+| Memory & personalization | Reviewed `.md` handoff import and section merging (including bold headings, BOM, CRLF, fenced code blocks), personal/project interview drafts, portable Markdown folder pinning and symlink/hard-link rejection, empty vs missing file snapshots, source-switch and stale-editor rejection, conflict preservation without phantom revisions, byte limits, portable sensitive-data warnings, and natural preference corrections (direct key-event provenance, Greek accents, send-only/error/cancellation non-write, isolation, Undo, external edits during response, and restart) |
+| Herdr | Synthetic metadata and transcripts, same-folder isolation, PID reuse, end events, unsafe links, bounded selection, stale send rejection, cancellation, restart, source labels and prompt separation |
+| ChatGPT plan | Synthetic account capabilities, manual effort, missing model and separate General history |
 | Claude bridge | Exact answers, one to four questions, review gate, concurrent isolation, receipts, parent/lifetime checks, cancellation, offline pass-through and inactive restoration |
 | Project discussion | Screenshot and checkpoint request inputs, explicit preview, retry, saved decision recall after reopening, folder isolation and removal, brief/pinned doc context, TaskRouter role routing, OpenRouter text filtering & Free/Balanced/Best presets, and 1-click Second opinion |
 | Connection | Synthetic RSA/identity validation, sign-in cancellation, stale refresh and send snapshots, explicit billing routes, static HTTP 402 / free-tier 429 error messaging, and completed streams |
@@ -30,6 +33,10 @@ with no live models or real credentials.
   remains available in Git history.
 
 ## Limits
+
+The rebuilt chat UI, real Herdr CLI response, Claude lifecycle parent process
+and actual account model availability still need live verification. Previous
+live checks below the offline table cover earlier versions.
 
 Fresh-account OAuth on a clean Mac, revocation failure, paid API-key inference,
 full host timeouts and the complete host matrix have limited live coverage.

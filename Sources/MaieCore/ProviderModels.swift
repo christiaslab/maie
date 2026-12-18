@@ -101,7 +101,13 @@ public struct ModelChoice: Identifiable, Codable, Hashable {
         default: return [.modelDefault]
         }
     }
-    public var defaultEffort: ReasoningEffort { efforts.contains(.medium) ? .medium : .modelDefault }
+    var offersAstraHigh: Bool {
+        (id == "gpt-6.3-astra" || name.lowercased() == "gpt-6.3 astra") && supportedEfforts?.contains(.high) == true
+    }
+
+    public var defaultEffort: ReasoningEffort {
+        efforts.contains(.medium) ? .medium : efforts.first ?? .modelDefault
+    }
 }
 
 public struct ChatGPTAccount: Identifiable, Codable {
